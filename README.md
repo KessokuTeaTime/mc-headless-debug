@@ -28,7 +28,7 @@ It combines:
 
 The core engine is version-agnostic. It knows only adapter discovery, sessions, RPC, scenarios, capabilities, and artifacts. Minecraft versions, ModLoaders, mappings, Java versions, launchers, and game APIs are implemented by adapters.
 
-The TypeScript engine/protocol, CLI, scenario runner, MCP adapter, and agent skill are implemented. Fabric and NeoForge adapters for Minecraft 1.21.1 and 26.2 provide Linux/Xvfb, Docker, WSL, and macOS runtimes plus a shared control bridge for lifecycle readiness, worlds, commands, gameplay probes, GUI and raw input, window sizing, screenshots, and deterministic tick/frame waits. Current boundaries are documented in [`docs/protocol.md`](docs/protocol.md#current-minecraft-bridge-boundaries).
+The TypeScript engine/protocol, CLI, scenario runner, MCP adapter, and agent skill are implemented. Fabric and NeoForge adapters for Minecraft 1.21.1, 26.1.2, and 26.2 provide Linux/Xvfb, Docker, WSL, and macOS runtimes plus a shared control bridge for lifecycle readiness, worlds, commands, gameplay probes, GUI and raw input, window sizing, screenshots, and deterministic tick/frame waits. Current boundaries are documented in [`docs/protocol.md`](docs/protocol.md#current-minecraft-bridge-boundaries).
 
 The original CI prototype is proven on Fabric and NeoForge in [Faded Widgets run 29717600890](https://github.com/KessokuTeaTime/Faded-Widgets/actions/runs/29717600890). This repository includes its own adapter bridge smoke workflow for execution after upload.
 
@@ -37,9 +37,10 @@ The original CI prototype is proven on Fabric and NeoForge in [Faded Widgets run
 | Minecraft | Java | Fabric | NeoForge |
 | --- | ---: | ---: | ---: |
 | 1.21.1 | 21 | 0.19.3 | 21.1.243 |
+| 26.1.2 | 25 | 0.19.3 | 26.1.2.86 |
 | 26.2 | 25 | 0.19.3 | 26.2.0.25-beta |
 
-Each version package exports both loader adapters, such as `minecraft-java/1.21.1/fabric` and `minecraft-java/26.2/neoforge`.
+Each version package exports both loader adapters, such as `minecraft-java/1.21.1/fabric`, `minecraft-java/26.1.2/neoforge`, and `minecraft-java/26.2/neoforge`.
 
 Create support for another game version or ModLoader without changing the engine:
 
@@ -64,7 +65,7 @@ Requirements:
 
 - Node.js 24+
 - pnpm 11.15.1
-- Java 21 for Minecraft 1.21.1 and Java 25 for Minecraft 26.2
+- Java 21 for Minecraft 1.21.1 and Java 25 for Minecraft 26.1.2 or 26.2
 
 ```bash
 pnpm install
@@ -91,6 +92,8 @@ endpoint:
 adapters:
   minecraft-java/1.21.1/fabric: "@mc-headless-debug/adapter-minecraft-java-1.21.1/fabric"
   minecraft-java/1.21.1/neoforge: "@mc-headless-debug/adapter-minecraft-java-1.21.1/neoforge"
+  minecraft-java/26.1.2/fabric: "@mc-headless-debug/adapter-minecraft-java-26.1.2/fabric"
+  minecraft-java/26.1.2/neoforge: "@mc-headless-debug/adapter-minecraft-java-26.1.2/neoforge"
   minecraft-java/26.2/fabric: "@mc-headless-debug/adapter-minecraft-java-26.2/fabric"
   minecraft-java/26.2/neoforge: "@mc-headless-debug/adapter-minecraft-java-26.2/neoforge"
 ```
@@ -110,6 +113,8 @@ Install the CLI globally and the required runtime adapter in each mod project:
 ```bash
 pnpm add -g @mc-headless-debug/cli @mc-headless-debug/mcp
 pnpm add -D @mc-headless-debug/adapter-minecraft-java-1.21.1
+# or
+pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.1.2
 # or
 pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.2
 ```

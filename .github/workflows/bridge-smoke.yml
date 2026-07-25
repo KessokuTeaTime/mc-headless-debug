@@ -17,6 +17,7 @@ jobs:
       matrix:
         game-version:
           - "1.21.1"
+          - "26.1.2"
           - "26.2"
         loader:
           - fabric

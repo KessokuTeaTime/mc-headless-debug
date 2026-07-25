@@ -31,6 +31,9 @@ jobs:
           pnpm check
           pnpm test
           pnpm build
+      - name: Build Minecraft 26.1.2 bridges
+        working-directory: adapters/minecraft-java/26.1.2/bridge
+        run: ./gradlew build --console=plain
       - name: Build Minecraft 26.2 bridges
         working-directory: adapters/minecraft-java/26.2/bridge
         run: ./gradlew build --console=plain

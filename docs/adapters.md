@@ -21,6 +21,8 @@ Use hierarchical IDs:
 ```text
 minecraft-java/1.21.1/fabric
 minecraft-java/1.21.1/neoforge
+minecraft-java/26.1.2/fabric
+minecraft-java/26.1.2/neoforge
 minecraft-java/26.2/fabric
 minecraft-java/26.2/neoforge
 ```

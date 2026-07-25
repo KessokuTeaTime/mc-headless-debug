@@ -67,6 +67,7 @@ export interface MinecraftLoaderSpec {
   version: string;
   installCommand: string;
   installerUrl?: string;
+  installerArguments?: string[];
   profileRegex: string;
   metadata: string;
   bridgeArtifact: string;
@@ -78,6 +79,7 @@ export interface MinecraftAdapterSpec {
   javaVersion: number;
   packageDirectory: string;
   bridgeSourceDirectory: string;
+  dockerPlatform?: BackendOptions['dockerPlatform'];
   loaders: Record<string, MinecraftLoaderSpec>;
 }
 
@@ -147,7 +149,15 @@ async function prepare(
   loader: MinecraftLoaderSpec
 ): Promise<PreparedRuntime> {
   const options = readOptions(context);
-  const backendOptions = { ...options, javaVersion: spec.javaVersion };
+  const defaultDockerPlatform = ['docker', 'macos'].includes(context.runtime.backend)
+    ? spec.dockerPlatform
+    : undefined;
+  const dockerPlatform = options.dockerPlatform ?? defaultDockerPlatform;
+  const backendOptions = {
+    ...options,
+    ...(dockerPlatform ? { dockerPlatform } : {}),
+    javaVersion: spec.javaVersion
+  };
   const backend = resolveHostBackend(context.runtime.backend);
   const runtimeDirectory = join(context.stateDirectory, 'runtime');
   const gameDirectory = join(context.stateDirectory, 'game');
@@ -191,7 +201,7 @@ async function prepare(
   await backend.prepare(backendOptions, backendContext);
   const guestBackend = ['docker', 'macos', 'wsl'].includes(context.runtime.backend);
   const java = options.java ?? (guestBackend ? 'java' : defaultJava());
-  const platformState = options.dockerPlatform?.replace('/', '-');
+  const platformState = dockerPlatform?.replace('/', '-');
   const minecraftDirectory = join(
     context.stateDirectory,
     platformState ? `minecraft-${platformState}` : 'minecraft'
@@ -223,15 +233,26 @@ async function prepare(
   await backend.runJava(backendJava, [
     '-jar', backendHmc, '--command', 'download', spec.gameVersion, '-noredownload'
   ], runtimeDirectory, backendOptions, backendContext);
-  if (!await hasInstalledProfile(minecraftDirectory, loader.profileRegex)) {
+  const installMarker = join(
+    minecraftDirectory,
+    `.mchd-${loader.id}-${loader.version}.installed`
+  );
+  const installed = loader.installerUrl
+    ? await exists(installMarker)
+    : await hasInstalledProfile(minecraftDirectory, loader.profileRegex);
+  if (!installed) {
     if (loader.installerUrl) {
       await ensureLauncherProfile(minecraftDirectory);
       const installer = join(runtimeDirectory, `${loader.id}-${loader.version}-installer.jar`);
       await downloadIfMissing(loader.installerUrl, installer, loader.displayName);
       const backendInstaller = await backend.mapPath(installer, backendOptions);
+      const installerArguments = (loader.installerArguments
+        ?? ['--install-client', '{minecraftDirectory}'])
+        .map((argument) => argument.replaceAll('{minecraftDirectory}', backendMinecraft));
       await backend.runJava(backendJava, [
-        '-jar', backendInstaller, '--install-client', backendMinecraft
+        '-jar', backendInstaller, ...installerArguments
       ], runtimeDirectory, backendOptions, backendContext);
+      await writeFile(installMarker, `${loader.version}\n`);
     } else {
       await backend.runJava(backendJava, [
         '-jar', backendHmc, '--command', loader.installCommand, spec.gameVersion,

@@ -22,6 +22,10 @@ export async function initializeProject(directory: string): Promise<void> {
       tokenFile: '.mchd/token'
     },
     adapters: {
+      'minecraft-java/26.1.2/fabric':
+        '@mc-headless-debug/adapter-minecraft-java-26.1.2/fabric',
+      'minecraft-java/26.1.2/neoforge':
+        '@mc-headless-debug/adapter-minecraft-java-26.1.2/neoforge',
       'minecraft-java/26.2/fabric':
         '@mc-headless-debug/adapter-minecraft-java-26.2/fabric',
       'minecraft-java/26.2/neoforge':

@@ -185,8 +185,8 @@ final class BridgeRuntime {
 	}
 
 	private JsonObject lifecycle(Minecraft minecraft) {
-		Screen screen = minecraft.gui.screen();
-		var overlay = minecraft.gui.overlay();
+		Screen screen = MinecraftAccess.screen(minecraft);
+		var overlay = MinecraftAccess.overlay(minecraft);
 		boolean gameReady = gameReady(minecraft);
 		boolean menuReady = menuReady(minecraft);
 		boolean worldLoaded = worldLoaded(minecraft);
@@ -262,13 +262,13 @@ final class BridgeRuntime {
 			return;
 		}
 
-		if (!creation.submitted && minecraft.gui.screen() != null
-				&& !(minecraft.gui.screen() instanceof CreateWorldScreen)) {
+		if (!creation.submitted && MinecraftAccess.screen(minecraft) != null
+				&& !(MinecraftAccess.screen(minecraft) instanceof CreateWorldScreen)) {
 			CreateWorldScreen.openFresh(minecraft, null);
 			return;
 		}
 
-		if (!creation.submitted && minecraft.gui.screen() instanceof CreateWorldScreen screen) {
+		if (!creation.submitted && MinecraftAccess.screen(minecraft) instanceof CreateWorldScreen screen) {
 			WorldCreationUiState state = screen.getUiState();
 			state.setName(creation.name);
 			state.setSeed(creation.seed);
@@ -802,7 +802,7 @@ final class BridgeRuntime {
 
 	private JsonObject inspectGui(Minecraft minecraft) {
 		JsonObject result = new JsonObject();
-		Screen screen = minecraft.gui.screen();
+		Screen screen = MinecraftAccess.screen(minecraft);
 		var window = minecraft.getWindow();
 		result.add("screen", screen == null ? JsonNull.INSTANCE : new JsonPrimitive(screen.getClass().getName()));
 
@@ -839,11 +839,9 @@ final class BridgeRuntime {
 	private JsonObject openGui(Minecraft minecraft, JsonObject params) {
 		String screen = requiredString(params, "screen");
 		switch (screen) {
-			case "none" -> minecraft.gui.setScreen(null);
-			case "pause" -> minecraft.gui.setScreen(new PauseScreen(true));
-			case "inventory" -> minecraft.gui.setScreen(
-					new InventoryScreen(requirePlayer(minecraft))
-			);
+			case "none" -> MinecraftAccess.setScreen(minecraft, null);
+			case "pause" -> MinecraftAccess.setScreen(minecraft, new PauseScreen(true));
+			case "inventory" -> MinecraftAccess.setScreen(minecraft, new InventoryScreen(requirePlayer(minecraft)));
 			default -> throw new BridgeRpcException(-32602, "Unknown screen: " + screen);
 		}
 		return ok();
@@ -904,7 +902,7 @@ final class BridgeRuntime {
 		Screenshot.grab(
 				minecraft.gameDirectory,
 				filename,
-				minecraft.gameRenderer.mainRenderTarget(),
+				MinecraftAccess.mainRenderTarget(minecraft),
 				1,
 				message -> {
 					if (screenshot.isFile()) {
@@ -943,14 +941,14 @@ final class BridgeRuntime {
 			case "worldReady" -> BridgeRuntime::worldReady;
 			case "screen" -> {
 				String expected = requiredString(call.params, "value");
-				yield minecraft -> matchesClass(minecraft.gui.screen(), expected);
+				yield minecraft -> matchesClass(MinecraftAccess.screen(minecraft), expected);
 			}
-			case "noScreen" -> minecraft -> minecraft.gui.screen() == null;
+			case "noScreen" -> minecraft -> MinecraftAccess.screen(minecraft) == null;
 			case "overlay" -> {
 				String expected = requiredString(call.params, "value");
-				yield minecraft -> matchesClass(minecraft.gui.overlay(), expected);
+				yield minecraft -> matchesClass(MinecraftAccess.overlay(minecraft), expected);
 			}
-			case "noOverlay" -> minecraft -> minecraft.gui.overlay() == null;
+			case "noOverlay" -> minecraft -> MinecraftAccess.overlay(minecraft) == null;
 			case "phase" -> {
 				String expected = requiredString(call.params, "value");
 				yield minecraft -> this.lifecycle(minecraft).get("phase").getAsString()
@@ -1064,21 +1062,21 @@ final class BridgeRuntime {
 	}
 
 	private static boolean gameReady(Minecraft minecraft) {
-		return minecraft.isGameLoadFinished() && minecraft.gui.overlay() == null;
+		return minecraft.isGameLoadFinished() && MinecraftAccess.overlay(minecraft) == null;
 	}
 
 	private static boolean menuReady(Minecraft minecraft) {
 		return gameReady(minecraft)
 				&& minecraft.level == null
 				&& minecraft.player == null
-				&& minecraft.gui.screen() != null
-				&& !isLoadingScreen(minecraft.gui.screen());
+				&& MinecraftAccess.screen(minecraft) != null
+				&& !isLoadingScreen(MinecraftAccess.screen(minecraft));
 	}
 
 	private static boolean worldReady(Minecraft minecraft) {
 		return gameReady(minecraft)
 				&& worldLoaded(minecraft)
-				&& !isLoadingScreen(minecraft.gui.screen());
+				&& !isLoadingScreen(MinecraftAccess.screen(minecraft));
 	}
 
 	private static boolean isLoadingScreen(@Nullable Object screen) {
@@ -1099,7 +1097,7 @@ final class BridgeRuntime {
 	}
 
 	private static Screen requireScreen(Minecraft minecraft) {
-		Screen screen = minecraft.gui.screen();
+		Screen screen = MinecraftAccess.screen(minecraft);
 		if (screen == null) {
 			throw new BridgeRpcException(-32013, "No screen is open");
 		}
