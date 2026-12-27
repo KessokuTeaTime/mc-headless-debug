@@ -219,7 +219,9 @@ async function main() {
 }
 
 function fail(error) {
-  if (error.code?.startsWith('ERR_PARSE_ARGS_')) {
+  if (error.name === 'TimeoutError') {
+    console.error('mchd bootstrap: download timed out. Use the portable Skill with --offline or a local --archive.');
+  } else if (typeof error.code === 'string' && error.code.startsWith('ERR_PARSE_ARGS_')) {
     console.error(`mchd bootstrap: ${error.message}\nPass CLI arguments after --, e.g. node bootstrap.mjs -- onboard . --run. See node bootstrap.mjs --help.`);
   } else if (error.code === 'ENOENT' && error.path === 'npm') {
     console.error('mchd bootstrap: npm not found. Install Node.js 24+ with npm and check PATH.');
