@@ -8,6 +8,8 @@ import { execa } from 'execa';
 import { z } from 'zod';
 import { readProjectConfig, readScenario } from './config.js';
 import { checkProject } from './doctor.js';
+import { jarMetadata } from './intelligence.js';
+import { parseModMetadata } from './mod-requirements.js';
 import { detectGradle, type GradleDetection } from './gradle-project.js';
 import { initSchema, planProject, requireDependencies, runCheckedSuite, smoke, writeProjectFiles } from './init.js';
 
@@ -18,6 +20,7 @@ export const probeSchema = initSchema.omit({ detect: true }).extend({
   scenario: path.optional(),
   build: z.boolean().default(false),
   prepareOnly: z.boolean().default(false),
+  dependencies: z.array(z.string().regex(/\.jar$/i)).min(1).optional(),
   audio: z.boolean().default(false),
   backend: initSchema.shape.backend.default('docker'),
 });
@@ -75,14 +78,19 @@ async function buildCopy(source: string, workspace: string, copy: string, gradle
   });
 }
 
-async function stageMods(base: string, files: string[], workspace: string) {
+function checkNames(files: string[]) {
   const names = new Set(['mchd-bridge.jar']);
-  const staged: string[] = [];
-  await mkdir(join(workspace, 'mods'));
   for (const file of files) {
     const name = basename(file).toLowerCase();
     if (names.has(name)) throw new Error(`Duplicate mod JAR filename: ${name}`);
     names.add(name);
+  }
+}
+
+async function stageMods(base: string, files: string[], workspace: string) {
+  const staged: string[] = [];
+  await mkdir(join(workspace, 'mods'));
+  for (const file of files) {
     const src = resolve(base, file);
     if (!(await stat(src)).isFile()) throw new Error(`Expected a regular mod JAR: ${src}`);
     const dest = join('mods', basename(file));
@@ -104,7 +112,7 @@ export async function onboard(input: z.input<typeof onboardSchema>) {
   const file = resolve(directory, config ?? 'mchd.config.yaml');
   if (!forceProbe && (config || existsSync(file))) {
     if (options.build || options.loader || options.debug || options.audio || options.output || options.scenario ||
-        options.adapter || options.mods || options.bridgeOnly) {
+        options.adapter || options.mods || options.dependencies || options.bridgeOnly) {
       throw new Error('An existing config controls this run. Use --probe for an independent run with overrides.');
     }
     const project = await readProjectConfig(file);
@@ -141,6 +149,7 @@ interface PlannedProbe {
     backend: string;
     build: boolean;
     mods: string[];
+    dependencies: string[];
     detected: GradleDetection | undefined;
     needsBuild: boolean;
     scenario: string | undefined;
@@ -155,8 +164,25 @@ interface PlannedProbe {
   prepareOnly: boolean;
 }
 
+async function addDependencies(detected: GradleDetection | undefined, files: string[]) {
+  if (!detected || !files.length) return;
+  const provided = new Set<string>();
+  for (const file of files) {
+    for (const metadata of parseModMetadata(await jarMetadata(file))) {
+      if (metadata.loader !== detected.loader) continue;
+      for (const id of [...metadata.ids, ...metadata.provides]) provided.add(id);
+    }
+  }
+  detected.missing = detected.missing.filter(id => !provided.has(id));
+}
+
 async function planProbe(input: z.input<typeof probeSchema>) {
-  const { directory, output, scenario, build, prepareOnly, audio, ...options } = probeSchema.parse(input);
+  const { directory, output, scenario, build, prepareOnly, audio, dependencies: paths = [], ...options } = probeSchema.parse(input);
+  if (paths.length && options.bridgeOnly) throw new Error('Cannot combine --dependencies and --bridge-only');
+  const dependencies = await Promise.all(paths.map(async file => {
+    if (!(await lstat(file)).isFile()) throw new Error(`Expected a regular dependency JAR: ${file}`);
+    return resolve(file);
+  }));
   const source = await realpath(directory);
   if (!(await stat(source)).isDirectory()) throw new Error(`Expected a project directory: ${source}`);
   const detect = !options.adapter && !options.mods && !options.bridgeOnly;
@@ -170,8 +196,10 @@ async function planProbe(input: z.input<typeof probeSchema>) {
   const cache = await externalPath(source, process.env.MCHD_CACHE_DIR || join(parent, 'cache'));
   const gradleHome = build ? await externalPath(source, process.env.GRADLE_USER_HOME || join(homedir(), '.gradle')) : undefined;
   const mods = detected?.mods ?? options.mods ?? [];
+  await addDependencies(detected, dependencies);
+  checkNames([...mods, ...dependencies]);
   const plan = {
-    source, adapter: config.runtime.adapter, backend: options.backend, build, mods, detected,
+    source, adapter: config.runtime.adapter, backend: options.backend, build, mods, detected, dependencies,
     needsBuild: !options.bridgeOnly && !mods.length, scenario: extra?.name, audio, output: parent, cache,
   };
   return { plan, config, gradleHome, extra, preview: options.preview, prepareOnly };
@@ -204,13 +232,16 @@ async function executeProbe({ plan, config, gradleHome, extra }: PlannedProbe, p
     if (gradleHome && detected) {
       await buildCopy(source, workspace, copy, gradleHome);
       const built = await detectGradle(copy, detected.loader);
+      await addDependencies(built, plan.dependencies);
       requireDependencies(built);
       if (built.version !== detected.version || !built.mods.length) {
         throw new Error(`Gradle did not produce a matching ${plan.adapter} JAR`);
       }
-      runtime.mods = await stageMods(copy, built.mods, workspace);
+      const files = [...built.mods, ...plan.dependencies];
+      checkNames(files);
+      runtime.mods = await stageMods(copy, files, workspace);
     } else if (mods.length) {
-      runtime.mods = await stageMods(source, mods, workspace);
+      runtime.mods = await stageMods(source, [...mods, ...plan.dependencies], workspace);
     }
     await writeProjectFiles(workspace, config, extra);
   } catch (error) {

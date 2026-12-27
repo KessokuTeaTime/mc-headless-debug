@@ -15,7 +15,7 @@ import { analyzeMatrix } from './matrix-analysis.js';
 import { createLabSession, poolStatus, releaseClient } from './lab-pool.js';
 import { ownerState } from './ownership.js';
 import { RpcClient } from './rpc-client.js';
-import { runScenario, scenarioOutput, ScenarioAssertionError } from './scenario-runner.js';
+import { runScenario, scenarioOutput, ScenarioAssertionError, type TraceSummary } from './scenario-runner.js';
 import { grant, iterationLease, revoke } from './service-lease.js';
 import { getClientStatus, rejectSymlinkPath, startClient, writeJson } from './sessions.js';
 import { readTargetConfig } from './target.js';
@@ -288,7 +288,7 @@ export class IterationSlot {
       const reference = baseline;
       const changed = hashes && reference && [...new Set([...Object.keys(reference), ...Object.keys(hashes)])]
         .filter(name => hashes[name] !== reference[name]);
-      rows.push({ row, params, files: Object.keys(hashes ?? {}), passed: result.passed, assertionFailed: result.assertionFailed,
+      rows.push({ row, params, files: Object.keys(hashes ?? {}), passed: result.passed, assertionFailed: result.assertionFailed, traces: result.traces,
         report: result.report, output: result.output,
         errors: result.errors, worldReused: result.worldReused, ms: result.timings.totalMs, changed });
       if (!result.passed && !result.assertionFailed) break;
@@ -312,7 +312,7 @@ export class IterationSlot {
     const errors: string[] = [];
     const timings = new Timings();
     const result = { passed: false, report, config, adapter: project.runtime.adapter, session: '', pid: 0,
-      output: undefined as string | undefined, assertionFailed: false,
+      output: undefined as string | undefined, assertionFailed: false, traces: [] as TraceSummary[],
       reused: false, worldReused: false, refresh: 'none', reason: '', startupAvoidedMs: 0, timings, progress, errors };
     let touched = false;
     try {
@@ -354,7 +354,7 @@ export class IterationSlot {
           }
           try {
             result.output = await timings.measure('scenarioMs', () => runScenario(
-              scenario, live.client, directory, async () => live.client, line => progress.push(line),
+              scenario, live.client, directory, async () => live.client, line => progress.push(line), result.traces,
             ));
           } catch (error) {
             errors.push(error instanceof Error ? error.message : String(error));

@@ -1,7 +1,7 @@
 import { access, readFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { compareReports } from './comparison.js';
+import { compareReports, sameEnvironment } from './comparison.js';
 import type { regress } from './regression.js';
 import { writeJson } from './sessions.js';
 
@@ -61,7 +61,7 @@ function compatible(a: RegressionHistoryEntry, b: RegressionHistoryEntry): boole
     a.adapter !== undefined &&
     a.adapter === b.adapter &&
     a.environment !== undefined &&
-    a.environment === b.environment &&
+    b.environment !== undefined && sameEnvironment(a.environment, b.environment) &&
     a.config === b.config
   );
 }

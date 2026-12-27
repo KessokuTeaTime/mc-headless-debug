@@ -14,8 +14,14 @@ export function runtimeIdentity({ backend, options }: ProjectConfig['runtime']) 
     dockerImage,
     dockerPlatform,
     java,
-    connected: !!server,
+    serverConfigured: !!server,
   });
+}
+
+// Up to 0.2.0 this config flag was labelled connected, not a bridge observation.
+export function sameEnvironment(a: string, b: string) {
+  return a === b || a.replace(/"connected":(true|false)}$/, '"serverConfigured":$1}') ===
+    b.replace(/"connected":(true|false)}$/, '"serverConfigured":$1}');
 }
 
 export async function sha256(path: string): Promise<string> {
@@ -80,7 +86,7 @@ export async function compareReports(before: string, after: string) {
     throw new Error('Comparison requires the same scenario contents, assertions, targets and matrix');
   const rows = b.rows.map((current) => {
     const original = a.rows.find((candidate) => candidate.name === current.name);
-    if (!original || original.adapter !== current.adapter || original.environment !== current.environment)
+    if (!original || original.adapter !== current.adapter || !sameEnvironment(original.environment, current.environment))
       throw new Error(`Incompatible runtime for ${current.name}`);
     const status = original.errors.length
       ? current.errors.length

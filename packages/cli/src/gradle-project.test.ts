@@ -176,6 +176,20 @@ fabric-api = { group = "net.fabricmc.fabric-api", name = "fabric-api", version.r
 });
 
 describe('external mod probes', () => {
+  it('resolves missing IDs from an external JAR and rejects ambiguous snapshots', async () => {
+    const directory = await fixture(), other = await fixture();
+    const helper = join(other, 'helper.jar');
+    await jar(directory, 'build/libs/demo.jar', 'fabric.mod.json', JSON.stringify({ id: 'demo', depends: { helper: '*' } }));
+    await jar(other, 'helper.jar', 'fabric.mod.json', JSON.stringify({ id: 'helper' }));
+    const request = { directory, dependencies: [helper], output: join(other, 'out'), prepareOnly: true };
+    const result = await probe(request);
+    if (result.mode !== 'prepared') throw new Error('Expected snapshot');
+    expect(await readFile(join(result.workspace, 'mods/helper.jar'))).toEqual(await readFile(helper));
+    await expect(probe({ ...request, preview: true, dependencies: [helper, helper] })).rejects.toThrow('Duplicate');
+    await expect(probe({ ...request, dependencies: [join(other, 'absent.jar')] })).rejects.toThrow('ENOENT');
+    await expect(probe({ ...request, bridgeOnly: true })).rejects.toThrow('bridge-only');
+  });
+
   it('stages an independent snapshot and test without reading or replacing project state', async () => {
     const directory = await fixture();
     const output = join(await fixture(), 'runs');
@@ -247,14 +261,14 @@ describe('external mod probes', () => {
     expect((await readdir(directory)).sort()).toEqual(['gradle', 'gradle.properties']);
   });
 
-  it('removes partially staged workspaces instead of overwriting duplicate mod filenames', async () => {
+  it('rejects duplicate mod filenames before creating the workspace', async () => {
     const directory = await fixture();
     const output = join(await fixture(), 'runs');
     await put(directory, 'old/test.jar', 'one');
     await put(directory, 'new/test.jar', 'two');
     await expect(probe({ directory, output, adapter: 'minecraft-java/26.3/fabric',
       mods: ['old/test.jar', 'new/test.jar'], prepareOnly: true })).rejects.toThrow('Duplicate');
-    expect(await readdir(output)).toEqual([]);
+    await expect(readdir(output)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

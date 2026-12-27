@@ -26,7 +26,8 @@ public final class GuiTrace {
     private final JsonObject filter;
     private final JsonArray draws = new JsonArray(), overlaps = new JsonArray();
     private final int width, height;
-    private int matches, clipped, outside, scaled, intersections;
+    private int matches, clipped, outside, scaled, intersections, layered;
+    private final JsonArray contentOverlaps = new JsonArray();
 
     private GuiTrace(JsonObject filter, CompletableFuture<JsonElement> result) {
         this.filter = filter;
@@ -78,6 +79,9 @@ public final class GuiTrace {
         out.addProperty("outside", trace.outside);
         out.addProperty("scaled", trace.scaled);
         out.addProperty("overlapCount", trace.intersections);
+        out.addProperty("textureOverlapCount", trace.layered);
+        out.addProperty("contentOverlapCount", trace.intersections - trace.layered);
+        out.add("contentOverlaps", trace.contentOverlaps);
         out.add("overlaps", trace.overlaps);
         out.add("draws", trace.draws);
         if (!trace.screenshot) {
@@ -167,8 +171,13 @@ public final class GuiTrace {
             JsonObject prev = t.draws.get(i).getAsJsonObject();
             int x0 = prev.get("x").getAsInt(), y0 = prev.get("y").getAsInt();
             if (x0 >= right || y0 >= bottom || x0 + prev.get("width").getAsInt() <= left || y0 + prev.get("height").getAsInt() <= top) continue;
-            if (++t.intersections <= 128) {
-                JsonArray pair = new JsonArray(); pair.add(i); pair.add(t.draws.size()); t.overlaps.add(pair);
+            boolean layer = prev.has("texture") || draw.has("texture");
+            t.intersections++;
+            if (layer) t.layered++;
+            if (t.overlaps.size() < 128 || (!layer && t.contentOverlaps.size() < 128)) {
+                JsonArray pair = new JsonArray(); pair.add(i); pair.add(t.draws.size());
+                if (t.overlaps.size() < 128) t.overlaps.add(pair);
+                if (!layer && t.contentOverlaps.size() < 128) t.contentOverlaps.add(pair);
             }
         }
         t.draws.add(draw);

@@ -14,7 +14,7 @@ import { diagnose } from './diagnosis.js';
 import { observe, waitForGame } from './interaction.js';
 import { consumeClient, createLabSession, releaseClient } from './lab-pool.js';
 import { network, networkSchema } from './network.js';
-import { runScenarioFile } from './scenario-runner.js';
+import { runScenarioFile, type TraceSummary } from './scenario-runner.js';
 import { createSession, destroySession, listSessions, startClient, stopClient } from './sessions.js';
 import { readTargetConfig } from './target.js';
 import { readTimeline } from './timeline.js';
@@ -56,6 +56,8 @@ type Result = {
   session: string;
   adapter?: string;
   environment?: string;
+  connectedDuringRun?: boolean;
+  traces?: TraceSummary[];
   mods?: Record<string, string>;
   reused?: boolean;
   exitCode?: number;
@@ -202,6 +204,7 @@ async function executeRegression(input: z.input<typeof regressionSchema>, lab?: 
         if (!row.reused) {
           await startClient(project, session, options.target);
           await waitForGame({ config, session, target: options.target }, 'menuReady');
+          row.connectedDuringRun = true;
         }
       }
       const instance = await readTargetConfig({ config, session, target: options.target });
@@ -220,9 +223,10 @@ async function executeRegression(input: z.input<typeof regressionSchema>, lab?: 
         };
         row.steps.push(entry);
         if ('scenario' in step) {
-          entry.artifacts = await runScenarioFile(join(directory, step.scenario), selected, (line) =>
-            entry.progress.push(line),
-          );
+          entry.artifacts = await runScenarioFile(join(directory, step.scenario), selected, (line) => {
+            row.connectedDuringRun = true;
+            entry.progress.push(line);
+          }, row.traces ??= []);
         } else if ('animation' in step) {
           const curve = step.animation.curve;
           const result = await animation(

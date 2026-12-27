@@ -144,6 +144,19 @@ Isolated client profiles skip the first-run accessibility prompt so restored wor
 
 ## Start with a built mod
 
+`mchd probe . --adapter minecraft-java/26.3/fabric --mods build/libs/example.jar --dependencies ../helper/build/libs/helper.jar /opt/mods/fabric-api.jar --preview` checks a snapshot before launch. Remove `--preview` to run it. `--mods` is relative to the source directory; `--dependencies` accepts absolute paths or paths relative to the invoking directory. Only pass trusted, regular JARs with unique filenames. Also available with Gradle detection, `onboard --probe`, and MCP `dependencies`.
+
+Regression rows record `connectedDuringRun: true` when bridge readiness or scenario progress was observed. An absent value means unknown. The `environment` fingerprint's `serverConfigured` only describes the multiplayer configuration. Inspect `traces` for matched texts and local file URLs. To check one matching draw independent of order:
+
+```yaml
+- call: gui.trace
+  with: {screenshot: true}
+  saveAs: ore
+  assert: {path: draws, where: {mixinMod: aperture_hud, text: Diamond Ore}, equals: 1}
+```
+
+`where` counts array entries matching every listed scalar field exactly. `equals: 0` asserts absence in the returned array. Check `truncated` before treating a partial trace as exhaustive.
+
 Run from the mod project's root:
 
 ```bash

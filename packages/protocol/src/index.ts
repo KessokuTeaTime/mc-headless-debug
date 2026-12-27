@@ -59,11 +59,13 @@ export const scenarioTargetSchema = z.string()
 
 export const scenarioAssertionSchema = z.object({
   path: z.string().min(1).optional(),
+  where: z.record(z.string().min(1), z.union([z.string(), z.number(), z.boolean(), z.null()])).refine(fields => Object.keys(fields).length > 0).optional(),
   equals: z.unknown()
 }).strict().refine(
   (assertion) => Object.hasOwn(assertion, 'equals'),
   { message: 'Scenario assertion must specify equals', path: ['equals'] }
-);
+).refine(value => !value.where || (typeof value.equals === 'number' && Number.isSafeInteger(value.equals) && value.equals >= 0),
+  { message: 'With where, equals must be the expected number of matching rows' });
 export type ScenarioAssertion = z.infer<typeof scenarioAssertionSchema>;
 
 export const scenarioCallStepSchema = z.object({

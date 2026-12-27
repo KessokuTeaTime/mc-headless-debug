@@ -12,7 +12,7 @@ import * as configModule from './config.js';
 import * as adapters from './adapters.js';
 import type { RuntimeAdapter } from '@mc-headless-debug/engine';
 import { RpcClient } from './rpc-client.js';
-import { runScenario, runScenarioFile } from './scenario-runner.js';
+import { runScenario, runScenarioFile, type TraceSummary } from './scenario-runner.js';
 import * as targetModule from './target.js';
 
 function fakeClient(
@@ -22,6 +22,24 @@ function fakeClient(
 }
 
 const directories: string[] = [];
+
+it('counts matching properties without relying on order and retains failed trace evidence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mchd trace-'));
+  directories.push(dir);
+  const draws = [{ text: 'ore', mod: 'other' }, { text: 'ore', mod: 'hud' }];
+  const client = fakeClient(async () => ({ draws, truncated: false }));
+  const run = (equals: number, path = 'draws') => runScenario(scenarioSchema.parse({ schemaVersion: 1, name: 'capture', steps: [
+    { call: 'gui.trace', saveAs: 'label', assert: { path, where: { text: 'ore', mod: 'hud' }, equals } },
+  ] }), client, dir, undefined, () => {}, traces);
+  const traces: TraceSummary[] = [];
+  await run(1);
+  draws.reverse();
+  await run(1);
+  await expect(run(0)).rejects.toThrow('received 1');
+  expect(traces[2]?.evidence).toContain('trace-');
+  expect(traces[2]?.text).toEqual(['ore', 'ore']);
+  await expect(run(0, 'missing')).rejects.toThrow('array');
+});
 
 afterEach(async () => {
   vi.restoreAllMocks();

@@ -343,6 +343,7 @@ for (const command of [onboarding, probing]) command
   .option('--loader <name>', 'select fabric or neoforge for Gradle detection')
   .option('--adapter <id>', 'explicit adapter for --mods or --bridge-only')
   .option('--mods <paths...>', 'prebuilt JARs relative to the source directory')
+  .option('--dependencies <paths...>', 'additional trusted dependency JARs relative to the working directory or absolute')
   .option('--bridge-only', 'test an explicit adapter without a mod')
   .option('--build', 'run the trusted Gradle wrapper in a temporary source copy')
   .option('--scenario <file>', 'run an additional scenario after the HUD smoke, relative to the source')

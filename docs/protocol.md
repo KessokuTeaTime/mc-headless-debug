@@ -21,6 +21,8 @@ Client operations are scheduled on Minecraft's client thread. Integrated-server 
 With `screenshot: true` the response includes a `path` to a full-frame PNG read back at the end of that render pass. `captureId` is a per-process trace sequence, not a game tick. A submitted draw is not necessarily visible.
 
 On 26.2 and 26.3 the optional Equator `InkElement.text` hook reports adaptive labels before glyph rasterization. The trace records the input tint, not the final shader-composited color.
+`textureOverlapCount` counts intersecting pairs with at least one texture. `contentOverlapCount` and `contentOverlaps` isolate text/item pairs (first 128 indices). Both groups may contain intentional layering, such as stack counts on items.
+
 The stable method families are:
 
 - `runtime.*`: lifecycle status and deterministic shutdown

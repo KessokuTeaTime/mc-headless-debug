@@ -1,5 +1,6 @@
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { rejectSymlinkPath } from './sessions.js';
 import { persistAudio } from './audio-artifact.js';
@@ -65,11 +66,20 @@ function assertResult(
   result: unknown,
   label: string,
 ): void {
-  const actual = valueAtPath(result, path);
+  let actual = valueAtPath(result, path);
+  if (assertion.where) {
+    if (!Array.isArray(actual)) throw new ScenarioAssertionError(`Expected an array at ${assertion.path ?? 'result'} for where`);
+    const fields = Object.entries(assertion.where);
+    let count = 0;
+    for (const row of actual) {
+      if (row && typeof row === 'object' && fields.every(([key, value]) => Object.hasOwn(row, key) && row[key] === value)) count++;
+    }
+    actual = count;
+  }
   if (!isDeepStrictEqual(actual, assertion.equals)) {
     const location = assertion.path === undefined ? 'result' : `result.${assertion.path}`;
     throw new ScenarioAssertionError(
-      `Scenario assertion failed for ${label} at ${location}: expected ` +
+      `Scenario assertion failed for ${label} at ${location}${assertion.where ? ` matching ${JSON.stringify(assertion.where)}` : ''}: expected ` +
         `${inspect(assertion.equals, { depth: 8 })}, received ${inspect(actual, { depth: 8 })}`,
     );
   }
@@ -131,11 +141,20 @@ function clientFor(
   return targetClient;
 }
 
+export interface TraceSummary {
+  name: string;
+  text: string[];
+  screenshot?: string;
+  evidence?: string;
+  truncated: boolean;
+}
+
 export async function executeCall(
   step: ScenarioCallStep,
   client: RpcClient,
   outputDirectory: string,
   assertionPath: PathSegment[] | undefined = step.assert ? parseAssertionPath(step.assert.path) : undefined,
+  traces?: TraceSummary[],
 ): Promise<unknown> {
   let params = step.with;
   if ((step.call === 'gui.click' || step.call === 'gui.hover') && ('text' in params || 'slot' in params)) {
@@ -185,6 +204,14 @@ export async function executeCall(
     }
     await writeFile(resolve(outputDirectory, `${step.saveAs}.json`), `${JSON.stringify(saved, null, 2)}\n`);
   }
+  if (traces && step.call === 'gui.trace') {
+    const trace = result as { draws: { text?: string }[]; truncated: boolean; path?: string };
+    traces.push({ name: step.saveAs ?? step.name ?? step.call, truncated: trace.truncated,
+      text: trace.draws.flatMap(draw => draw.text === undefined ? [] : [draw.text]),
+      ...(step.saveAs ? { evidence: pathToFileURL(resolve(outputDirectory, `${step.saveAs}.json`)).href } : {}),
+      ...(step.saveAs && client.managedScreenshots && trace.path ? { screenshot: pathToFileURL(resolve(outputDirectory, `${step.saveAs}.trace.png`)).href } : {}),
+    });
+  }
   if (step.assert !== undefined) {
     assertResult(step.assert, assertionPath!, result, step.name ?? step.call);
   }
@@ -201,6 +228,7 @@ export async function runScenario(
   artifacts: string,
   resolveTarget?: ResolveScenarioTarget,
   onProgress: ScenarioProgress = writeProgress,
+  traces?: TraceSummary[],
 ): Promise<string> {
   const parsed = scenarioSchema.parse(scenario);
   const assertions = new Map<ScenarioCallStep, PathSegment[]>();
@@ -217,16 +245,18 @@ export async function runScenario(
     inquiry()?.check();
     const number = String(index + 1).padStart(2, '0');
     if ('call' in step) {
-      await executeCall(step, clientFor(step, client, targets), outputDirectory, assertions.get(step));
+      await executeCall(step, clientFor(step, client, targets), outputDirectory, assertions.get(step), traces);
       onProgress(`${number} ${step.name ?? step.call}`);
       continue;
     }
     if ('parallel' in step) {
+      const parallelTraces = traces && step.parallel.map((): TraceSummary[] => []);
       await Promise.all(
-        step.parallel.map((call) =>
-          executeCall(call, clientFor(call, client, targets), outputDirectory, assertions.get(call)),
+        step.parallel.map((call, index) =>
+          executeCall(call, clientFor(call, client, targets), outputDirectory, assertions.get(call), parallelTraces?.[index]),
         ),
       );
+      if (parallelTraces) traces?.push(...parallelTraces.flat());
       for (const [parallelIndex, call] of step.parallel.entries()) {
         onProgress(`${number}.${String(parallelIndex + 1).padStart(2, '0')} ${call.name ?? call.call}`);
       }
@@ -252,6 +282,7 @@ export async function runScenarioFile(
   file: string,
   options: TargetOptions,
   onProgress: ScenarioProgress = writeProgress,
+  traces?: TraceSummary[],
 ): Promise<string> {
   if (options.target !== undefined && options.session === undefined) {
     throw new Error('Specify both session and target to select a managed client');
@@ -291,7 +322,7 @@ export async function runScenarioFile(
   }
   if (options.session === undefined) {
     const client = await validatedClient(project);
-    return runScenario(scenario, client, project.artifacts, undefined, onProgress);
+    return runScenario(scenario, client, project.artifacts, undefined, onProgress, traces);
   }
 
   const managed = new Map<string, Promise<{ client: RpcClient; artifacts: string }>>();
@@ -317,5 +348,6 @@ export async function runScenarioFile(
     defaultManaged?.artifacts ?? project.artifacts,
     async (target) => (await resolveManaged(target)).client,
     onProgress,
+    traces,
   );
 }

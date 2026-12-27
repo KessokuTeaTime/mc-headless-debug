@@ -61,6 +61,7 @@ export function watchField(step: ScenarioCallStep) {
         : [];
   if (
     !step.assert ||
+    step.assert.where ||
     path.length !== 1 ||
     !supported.includes(field) ||
     !scalar.safeParse(step.assert.equals).success
