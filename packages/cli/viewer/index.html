@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Headless debugger</title>
+    <link rel="stylesheet" href="/viewer.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Debugger</h1>
+        <p id="session-label" class="muted">Connecting…</p>
+      </div>
+      <div class="top-actions">
+        <span id="connection" class="status"><i></i> Connecting</span>
+        <button
+          id="refresh"
+          class="icon"
+          title="Refresh now"
+          aria-label="Refresh now"
+        >
+          ↻
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="controls panel" aria-label="Execution controls">
+        <div class="control-group">
+          <strong>Execution</strong
+          ><select id="scope" aria-label="Control scope">
+            <option value="all">All</option>
+            <option value="client">Client</option>
+            <option value="server">Server</option>
+            <option value="frames">Frames</option></select
+          ><select id="control-target" aria-label="Control target">
+            <option value="">All targets</option>
+          </select>
+        </div>
+        <div class="button-row">
+          <button data-control="pause">Pause</button
+          ><button data-control="resume">Resume</button
+          ><button data-control="step" class="primary">Step</button
+          ><input
+            id="step-count"
+            type="number"
+            min="1"
+            max="999"
+            value="1"
+            aria-label="Step count"
+          />
+        </div>
+        <div class="control-group right">
+          <label
+            ><span>Compare</span
+            ><select
+              id="compare-targets"
+              multiple
+              aria-label="Targets to compare"
+            ></select></label
+          ><button id="compare">Compare</button>
+        </div>
+      </section>
+
+      <nav class="tabs" aria-label="Debugger views">
+        <button class="active" data-tab="clients">Clients</button
+        ><button data-tab="timeline">Timeline</button
+        ><button data-tab="jvm">JVM</button
+        ><button data-tab="storage">Snapshots &amp; recordings</button>
+        <button data-tab="reports">Reports</button><button data-tab="resources">Resources</button>
+      </nav>
+      <section id="reports-view" class="view">
+        <div class="panel report-tools"><select id="reports" aria-label="Report"></select><select id="second" aria-label="Compare animation"></select><select id="point" aria-label="Step or timestamp"></select><select id="checkpoint" aria-label="Recovery point"></select><button id="fork">New branch</button></div>
+        <div id="evidence" class="client-grid"></div>
+      </section>
+      <section id="resources-view" class="view"><div id="resources" class="storage-grid"></div></section>
+      <section id="clients-view" class="view active">
+        <div id="client-grid" class="client-grid"></div>
+        <div id="empty" class="empty" hidden>
+          <strong>No clients</strong
+          ><span>Waiting for a client to join this session.</span>
+        </div>
+      </section>
+      <section id="timeline-view" class="view">
+        <div class="timeline-tools panel">
+          <label
+            >Target
+            <select id="timeline-target">
+              <option value="">All targets</option>
+            </select></label
+          ><label class="scrub-label"
+            >Sampled frames
+            <input
+              id="scrubber"
+              type="range"
+              min="0"
+              max="0"
+              value="0"
+              disabled
+            /><output id="scrub-output">Live</output></label
+          ><button id="live-frame" disabled>Return live</button>
+        </div>
+        <div id="history-stage" class="history-stage" hidden>
+          <img id="history-image" alt="Sampled historical frame" />
+          <div id="history-meta"></div>
+        </div>
+        <ol id="timeline" class="timeline"></ol>
+        <div id="timeline-empty" class="empty" hidden>
+          <strong>No timeline records</strong
+          ><span>Actions and breakpoints will appear here.</span>
+        </div>
+      </section>
+      <section id="jvm-view" class="view">
+        <div class="jvm-toolbar panel">
+          <label>Target <select id="jvm-target"><option value="">Select target</option></select></label>
+          <span id="jvm-state" class="badge">Unknown</span>
+          <div class="jvm-actions">
+            <button data-debug-step="into">Into</button><button data-debug-step="over">Over</button><button data-debug-step="out">Out</button><button id="jvm-resume" class="primary">Resume</button>
+          </div>
+        </div>
+        <div id="jvm-error" class="jvm-error" hidden></div>
+        <div class="jvm-grid">
+          <article class="panel jvm-breakpoints">
+            <header><h2>Breakpoints</h2></header>
+            <div class="jvm-fields">
+              <input id="jvm-class" placeholder="Class name" aria-label="Class name" />
+              <input id="jvm-method" placeholder="Method or field" aria-label="Method or field name" />
+              <input id="jvm-line" type="number" min="1" placeholder="Line" aria-label="Line number" />
+            </div>
+            <div class="button-row">
+              <button data-debug-break="line">Line</button><button data-debug-break="method">Method</button><button data-debug-break="exception">Exception</button>
+              <button data-debug-break="watch">Watch field</button>
+            </div>
+            <ul id="jvm-breakpoint-list" class="jvm-list"></ul>
+          </article>
+          <article class="panel">
+            <header><h2>Threads</h2></header>
+            <ul id="jvm-threads" class="jvm-list"></ul>
+          </article>
+          <article class="panel jvm-stack-panel">
+            <header><h2>Stack</h2><code id="jvm-source"></code></header>
+            <ul id="jvm-stack" class="jvm-list"></ul>
+          </article>
+          <article class="panel">
+            <header><h2>Locals</h2></header>
+            <ul id="jvm-locals" class="jvm-list values"></ul>
+          </article>
+          <article class="panel">
+            <header><h2>Fields</h2></header>
+            <ul id="jvm-field-list" class="jvm-list values"></ul>
+          </article>
+        </div>
+      </section>
+      <section id="storage-view" class="view storage-grid">
+        <article class="panel">
+          <header>
+            <div>
+              <h2>Snapshots</h2>
+              <p class="muted">
+                Restore the complete session to a known state.
+              </p>
+            </div>
+            <form id="snapshot-form">
+              <input
+                id="snapshot-name"
+                required
+                maxlength="64"
+                pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+                placeholder="snapshot-name"
+                aria-label="Snapshot name"
+              /><button class="primary">Create</button>
+            </form>
+          </header>
+          <ul id="snapshots" class="resource-list"></ul>
+        </article>
+        <article class="panel">
+          <header>
+            <div>
+              <h2>Recording</h2>
+              <p id="recording-status" class="muted">Status unknown</p>
+            </div>
+          </header>
+          <div class="record-actions">
+            <button data-recording="start" class="primary">Start</button
+            ><button data-recording="stop">Stop</button
+            ><button data-recording="export">Export</button
+            ><button data-recording="replay">Replay</button>
+          </div>
+          <pre id="recording-result" class="result" hidden></pre>
+        </article>
+      </section>
+    </main>
+    <div
+      id="toast-region"
+      class="toasts"
+      role="status"
+      aria-live="polite"
+    ></div>
+    <script src="/viewer.js" defer></script>
+  </body>
+</html>

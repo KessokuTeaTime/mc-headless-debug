@@ -4,10 +4,18 @@
   "package": "dev.mchd.bridge.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "AbstractContainerScreenAccessor",
+    "AudioLibraryMixin",
+    "AudioHrtfMixin",
+    "ChatComponentAccessor",
+    "ChannelAccessor",
+    "SoundEngineAccessor",
+    "SoundManagerAccessor",
     "CreateWorldScreenInvoker",
     "KeyboardHandlerInvoker",
     "MouseHandlerInvoker",
-
+    "UtilClockMixin",
+    "RenderClockMixin",
     "MinecraftMixin"
   ],
   "injectors": {

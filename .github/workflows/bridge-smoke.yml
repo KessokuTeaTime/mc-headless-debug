@@ -19,6 +19,7 @@ jobs:
           - "1.21.1"
           - "26.1.2"
           - "26.2"
+          - "26.3"
         loader:
           - fabric
           - neoforge
@@ -40,7 +41,7 @@ jobs:
       - name: Install headless runtime
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0
           pnpm install --frozen-lockfile
           pnpm build
           pnpm --filter @mc-headless-debug/adapter-minecraft-java-${{ matrix.game-version }} build:bridge
@@ -65,37 +66,27 @@ jobs:
             port: 25570
             tokenFile: .mchd/token
           adapters:
-            minecraft-java/$GAME_VERSION/$LOADER: "@mc-headless-debug/adapter-minecraft-java-$GAME_VERSION/$LOADER"
+            minecraft-java/$GAME_VERSION/$LOADER: "./packages/adapter-minecraft-java-$GAME_VERSION/dist/$LOADER.js"
           EOF
-      - name: Launch and control Minecraft
+      - name: Verify two isolated desktop sessions and restart
+        if: matrix.loader == 'fabric' && matrix.game-version == '1.21.1'
+        run: node .github/scripts/session-smoke.mjs e2e.config.yaml dual
+      - name: Run managed regression and collect JUnit results
         run: |
-          pnpm --filter @mc-headless-debug/cli dev run \
-            --config "$GITHUB_WORKSPACE/e2e.config.yaml" \
-            > artifacts/runtime-${{ matrix.game-version }}-${{ matrix.loader }}.log 2>&1 &
-          runtime_pid=$!
-          echo "$runtime_pid" > artifacts/runtime.pid
-          for attempt in $(seq 1 180); do
-            if [ -s .mchd/token ]; then
-              break
-            fi
-            if ! kill -0 "$runtime_pid" 2>/dev/null; then
-              cat artifacts/runtime-${{ matrix.game-version }}-${{ matrix.loader }}.log
-              exit 1
-            fi
-            sleep 5
-          done
-          test -s .mchd/token
-          pnpm --filter @mc-headless-debug/cli dev scenario run \
-            "$GITHUB_WORKSPACE/examples/scenarios/bridge-smoke.yaml" \
-            --config "$GITHUB_WORKSPACE/e2e.config.yaml"
-          wait "$runtime_pid"
-      - name: Stop orphaned runtime
-        if: always()
+          mchd() { node packages/cli/dist/cli.js "$@" -c e2e.config.yaml; }
+          mchd session create smoke
+          mchd client start alice --session smoke --audio
+          mchd wait menuReady --session smoke --target alice
+          mchd audio inspect --session smoke --target alice | jq -e '.loaded and .noOutput and .captureEnabled'
+          mchd audio record --session smoke --target alice --duration-ms 255 | jq -e '.frames == 12240 and .channels == 2'
+          node .github/scripts/frame-smoke.mjs e2e.config.yaml smoke
+          mchd regress examples/regression/bridge.yaml --session smoke --target alice
+          mchd view --session smoke --target alice
+      - name: Stop managed client
+        if: always() && hashFiles('.mchd/sessions/smoke/session.json') != ''
         run: |
-          if [ -f artifacts/runtime.pid ]; then
-            runtime_pid=$(cat artifacts/runtime.pid)
-            kill "$runtime_pid" 2>/dev/null || true
-          fi
+          node packages/cli/dist/cli.js session stop smoke -c e2e.config.yaml > artifacts/shutdown.json
+          jq -e '.stopped | length == 1 and all(.[]; .status == "stopped" and .exitCode == 0)' artifacts/shutdown.json
       - name: Upload bridge artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -107,3 +98,6 @@ jobs:
             .mchd/game/screenshots
             .mchd/game/logs
             .mchd/game/crash-reports
+            .mchd/sessions/smoke/alice/game/screenshots
+            .mchd/sessions/smoke/alice/game/crash-reports
+            .mchd/sessions/dual/*/game/crash-reports

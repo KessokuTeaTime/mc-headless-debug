@@ -13,7 +13,20 @@ sourceSets {
 
 tasks.compileJava {
     source(
+        sharedBridge.resolve("AudioLoopback.java"),
+        sharedBridge.resolve("AudioProbe.java"),
+        sharedBridge.resolve("AudioRecorder.java"),
+        sharedBridge.resolve("mixin/AudioLibraryMixin.java"),
+        sharedBridge.resolve("mixin/ChannelAccessor.java"),
+        sharedBridge.resolve("mixin/SoundEngineAccessor.java"),
+        sharedBridge.resolve("mixin/SoundManagerAccessor.java"),
         sharedBridge.resolve("BridgeRpcException.java"),
+        sharedBridge.resolve("ClientEntities.java"),
+        sharedBridge.resolve("FrameBurst.java"),
+        sharedBridge.resolve("FrameTarget.java"),
+        sharedBridge.resolve("VirtualClock.java"),
+        sharedBridge.resolve("SavedWorld.java"),
+        sharedBridge.resolve("ExecutionControl.java"),
         sharedBridge.resolve("BridgeServer.java"),
         sharedBridge.resolve("MchdBridge.java")
     )

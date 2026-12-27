@@ -3,8 +3,10 @@ dist/
 coverage/
 **/.gradle/
 **/build/
+packages/adapter-minecraft-java-1.21.1/bridge/
 packages/adapter-minecraft-java-26.1.2/bridge/
 packages/adapter-minecraft-java-26.2/bridge/
+packages/adapter-minecraft-java-26.3/bridge/
 .mchd/
 artifacts/
 *.tsbuildinfo

@@ -32,11 +32,26 @@ public final class MchdBridge {
 		);
 	}
 
+	public static boolean allowTick(Minecraft minecraft) {
+		return RUNTIME.execution.allowTick();
+	}
+
+	public static boolean allowFrame(Minecraft minecraft) {
+		return RUNTIME.execution.allowFrame() && !VirtualClock.INSTANCE.waitingForTick();
+	}
+
+	public static void pump(Minecraft minecraft) {
+		VirtualClock.resetScope();
+		RUNTIME.pump(minecraft);
+	}
+
 	public static void tick(Minecraft minecraft) {
+		VirtualClock.INSTANCE.ticked();
 		RUNTIME.tick(minecraft);
 	}
 
 	public static void frame(Minecraft minecraft) {
+		VirtualClock.resetScope();
 		RUNTIME.frame(minecraft);
 	}
 

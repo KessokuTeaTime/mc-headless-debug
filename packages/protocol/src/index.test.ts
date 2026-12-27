@@ -34,8 +34,8 @@ describe('RPC timeouts', () => {
       steps: [{ call: 'world.create', timeoutMs: 600_000 }]
     }).steps[0];
 
-    expect(defaultStep?.timeoutMs).toBe(30_000);
-    expect(longStep?.timeoutMs).toBe(600_000);
+    expect(defaultStep).toMatchObject({ timeoutMs: 30_000 });
+    expect(longStep).toMatchObject({ timeoutMs: 600_000 });
     expect(() => scenarioSchema.parse({
       schemaVersion: 1,
       name: 'invalid timeout',
@@ -59,6 +59,62 @@ describe('scenarioSchema', () => {
       name: 'adapter extension',
       steps: [{ call: 'neoforge.registry.dump' }]
     });
-    expect(scenario.steps[0]?.call).toBe('neoforge.registry.dump');
+    expect(scenario.steps[0]).toMatchObject({ call: 'neoforge.registry.dump' });
+  });
+
+  it('accepts targets, parallel calls, result assertions, and barriers', () => {
+    const scenario = scenarioSchema.parse({
+      schemaVersion: 1,
+      name: 'multiplayer',
+      steps: [
+        {
+          parallel: [
+            {
+              target: 'alice',
+              call: 'gui.inspect',
+              assert: { path: 'screen', equals: 'InventoryScreen' },
+              saveAs: 'alice-inventory'
+            },
+            { target: 'bob', call: 'gui.inspect' }
+          ]
+        },
+        {
+          barrier: {
+            targets: ['alice', 'bob'],
+            condition: 'worldReady'
+          }
+        }
+      ]
+    });
+
+    expect(scenario.steps[0]).toMatchObject({
+      parallel: [
+        { target: 'alice', timeoutMs: 30_000 },
+        { target: 'bob', timeoutMs: 30_000 }
+      ]
+    });
+    expect(scenario.steps[1]).toMatchObject({
+      barrier: { targets: ['alice', 'bob'], condition: 'worldReady', timeoutMs: 30_000 }
+    });
+  });
+
+  it('rejects invalid targets and duplicate artifact names', () => {
+    expect(() => scenarioSchema.parse({
+      schemaVersion: 1,
+      name: 'bad target',
+      steps: [{ target: '../alice', call: 'gui.inspect' }]
+    })).toThrow();
+    expect(() => scenarioSchema.parse({
+      schemaVersion: 1,
+      name: 'duplicate artifacts',
+      steps: [
+        { call: 'gui.inspect', saveAs: 'inventory' },
+        {
+          parallel: [
+            { target: 'alice', call: 'gui.inspect', saveAs: 'inventory' }
+          ]
+        }
+      ]
+    })).toThrow(/Duplicate scenario saveAs/);
   });
 });

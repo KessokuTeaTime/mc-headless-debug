@@ -5,8 +5,11 @@
   "bin": {
     "mchd-mcp": "./dist/server.js"
   },
+  "engines": { "node": ">=24" },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/.tsbuildinfo"
   ],
   "scripts": {
     "build": "tsc -b",

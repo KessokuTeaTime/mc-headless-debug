@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   access,
   chmod,
@@ -13,10 +14,14 @@ import { constants } from 'node:fs';
 import { createConnection } from 'node:net';
 import { basename as pathBasename, dirname, join, resolve } from 'node:path';
 import yauzl from 'yauzl';
+import { stageInstallation, stageJar } from './cache.js';
+import { seedMinecraft } from './seed.js';
+import { configureClientOptions } from './client-options.js';
 import {
   resolveHostBackend,
   type BackendOptions
 } from './host-backends.js';
+import { silentAudioEnvironment } from '@mc-headless-debug/engine';
 import type {
   AdapterContext,
   PreparedRuntime,
@@ -29,9 +34,34 @@ const HMC_FILENAME = `headlessmc-launcher-${HMC_VERSION}.jar`;
 const HMC_URL = `https://github.com/3arthqu4ke/headlessmc/releases/download/${HMC_VERSION}/${HMC_FILENAME}`;
 export const MINECRAFT_CAPABILITIES = [
   'runtime.status',
+  'runtime.metrics',
+  'audio.inspect',
+  'audio.status',
+  'audio.record',
+  'audio.start',
+  'audio.stop',
   'runtime.lifecycle',
   'runtime.stop',
+  'execution.status',
+  'execution.pause',
+  'execution.resume',
+  'execution.step',
+  'execution.break',
+  'execution.wait',
+  'execution.changes',
+  'execution.trace',
+  'execution.clear',
+  'clock.status',
+  'clock.freeze',
+  'clock.advance',
+  'clock.rate',
+  'clock.resume',
+  'clock.break',
+  'clock.wait',
+  'clock.clear',
+  'clock.capture',
   'world.create',
+  'world.open',
   'world.configure',
   'world.publish',
   'world.inspect',
@@ -41,17 +71,23 @@ export const MINECRAFT_CAPABILITIES = [
   'player.list',
   'player.configure',
   'player.input',
+  'player.useBlock',
+  'chat.send',
   'player.inventory',
   'entity.query',
   'entity.spawn',
   'entity.configure',
   'entity.remove',
   'gui.inspect',
+  'gui.observe',
+  'gui.hover',
+  'gui.scale',
   'gui.open',
   'gui.click',
   'gui.key',
   'gui.type',
   'input.dispatch',
+  'input.burst',
   'input.state',
   'window.resize',
   'screenshot.capture',
@@ -86,9 +122,12 @@ export interface MinecraftAdapterSpec {
 interface AdapterOptions extends BackendOptions {
   build?: boolean;
   bridgeOnly?: boolean;
+  audioCapture?: boolean;
   buildCommand?: string[];
   mods?: string[];
   username?: string;
+  language?: string;
+  guiScale?: number;
   server?: string;
 }
 
@@ -177,16 +216,24 @@ async function prepare(
     mkdir(dirname(context.endpoint.tokenFile), { recursive: true })
   ]);
 
-  if (options.build !== false && !options.mods) {
+  await configureClientOptions(gameDirectory, options);
+
+  if (!options.bridgeOnly && options.build !== false && !options.mods) {
     const command = options.buildCommand
       ?? [join(context.projectRoot, gradleExecutable()), 'build'];
-    await run(command[0]!, command.slice(1), context.projectRoot);
+    await run(command[0]!, command.slice(1), context.projectRoot, silentAudioEnvironment);
   }
 
-  const modArtifacts = options.mods?.map((path) => resolve(context.projectRoot, path))
+  const modArtifacts = options.bridgeOnly ? [] : options.mods?.map((path) => resolve(context.projectRoot, path))
     ?? await discoverModArtifacts(context.projectRoot, loader.metadata);
   if (modArtifacts.length === 0 && !options.bridgeOnly) {
     throw new Error(`No ${loader.id} mod artifacts were found`);
+  }
+  const names = new Set(['mchd-bridge.jar']);
+  for (const path of modArtifacts) {
+    const name = pathBasename(path).toLowerCase();
+    if (names.has(name)) throw new Error(`Duplicate mod JAR filename: ${name}. Select one artifact per mod.`);
+    names.add(name);
   }
   for (const artifact of modArtifacts) {
     await copyFile(artifact, join(modsDirectory, pathBasename(artifact)));
@@ -195,28 +242,109 @@ async function prepare(
   const bridge = await prepareBridge(spec, loader);
   await copyFile(bridge, join(modsDirectory, 'mchd-bridge.jar'));
 
+  const cache = process.env.MCHD_CACHE_DIR
+    ? resolve(process.env.MCHD_CACHE_DIR)
+    : join(context.projectRoot, '.mchd', 'cache');
   const hmcJar = join(runtimeDirectory, HMC_FILENAME);
-  await downloadIfMissing(HMC_URL, hmcJar, 'HeadlessMC');
-
+  const launcherCache = join(cache, 'launcher');
+  await stageJar(launcherCache, HMC_URL, hmcJar, 'HeadlessMC', context.signal);
+  // HeadlessMC 2.10 reads every multi-release entry, including Java 27
+  // bytecode in 26.x dependencies. Upgrade its reader, not the game classpath.
+  const asm = spec.javaVersion >= 25 ? 'asm-9.11.jar' : undefined;
+  if (asm) {
+    const path = join(runtimeDirectory, asm);
+    await stageJar(launcherCache, `https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.11/${asm}`, path, 'ASM', context.signal);
+    if (createHash('sha256').update(await readFile(path)).digest('hex') !== '5fe3b469b8646e5bc53a897840952d63b712d4923d2a7a26aebc585f1fec7676') {
+      throw new Error(`ASM checksum mismatch; remove ${join(launcherCache, asm)} and retry`);
+    }
+  }
+  const launcherArgs = (path: string) => asm
+    ? ['-cp', `${asm}:${path}`, 'io.github.headlesshq.headlessmc.launcher.Main']
+    : ['-jar', path];
   await backend.prepare(backendOptions, backendContext);
   const guestBackend = ['docker', 'macos', 'wsl'].includes(context.runtime.backend);
   const java = options.java ?? (guestBackend ? 'java' : defaultJava());
-  const platformState = dockerPlatform?.replace('/', '-');
-  const minecraftDirectory = join(
-    context.stateDirectory,
-    platformState ? `minecraft-${platformState}` : 'minecraft'
-  );
-  const [backendGame, backendMinecraft, backendToken, backendHmc] =
-    await Promise.all([
-      backend.mapPath(gameDirectory, backendOptions),
-      backend.mapPath(minecraftDirectory, backendOptions),
-      backend.mapPath(context.endpoint.tokenFile, backendOptions),
-      backend.mapPath(hmcJar, backendOptions)
-    ]);
   const backendJava = guestBackend ? java : await backend.mapPath(java, backendOptions);
+  const minecraftDirectory = await stageInstallation(cache, [
+    HMC_VERSION, spec.gameVersion, spec.javaVersion, loader.id, loader.version,
+    loader.installerUrl, loader.installerArguments, context.runtime.backend,
+    dockerPlatform, options.dockerImage, options.distribution, process.platform, process.arch
+  ], context.stateDirectory, context.signal, async (root) => {
+    const cwd = join(root, 'runtime');
+    const installContext = { ...backendContext, runtimeDirectory: cwd };
+    const mc = join(root, 'minecraft');
+    const launcher = join(cwd, HMC_FILENAME);
+    await mkdir(join(cwd, 'HeadlessMC'), { recursive: true });
+    await copyFile(hmcJar, launcher, constants.COPYFILE_FICLONE);
+    if (asm) await copyFile(join(runtimeDirectory, asm), join(cwd, asm), constants.COPYFILE_FICLONE);
+    const [mappedGame, mappedMc, mappedLauncher] = await Promise.all([
+      backend.mapPath(join(root, 'game'), backendOptions),
+      backend.mapPath(mc, backendOptions),
+      backend.mapPath(launcher, backendOptions)
+    ]);
+    await writeFile(join(cwd, 'HeadlessMC', 'config.properties'), [
+      `hmc.java.versions=${escapeProperty(backendJava)}`,
+      `hmc.gamedir=${escapeProperty(mappedGame)}`,
+      `hmc.mcdir=${escapeProperty(mappedMc)}`,
+      'hmc.offline=true',
+      'hmc.rethrow.launch.exceptions=true',
+      'hmc.exit.on.failed.command=true',
+      ''
+    ].join('\n'));
+    const profilePattern = new RegExp(loader.profileRegex);
+    const versions = join(mc, 'versions');
+    if (!await exists(join(versions, spec.gameVersion, `${spec.gameVersion}.json`))) {
+      await backend.runJava(backendJava, [
+        ...launcherArgs(mappedLauncher), '--command', 'download', spec.gameVersion, '-noredownload'
+      ], cwd, backendOptions, installContext);
+    }
+    await seedMinecraft(mc, spec.gameVersion, context.signal);
+    let profile = (await readdir(versions)).find(name => profilePattern.test(name));
+    if (profile && !await exists(join(versions, profile, `${profile}.json`))) profile = undefined;
+    if (!profile && loader.installerUrl) {
+      await ensureLauncherProfile(mc);
+      const installer = join(cwd, `${loader.id}-${loader.version}-installer.jar`);
+      await stageJar(join(cache, 'installers', spec.gameVersion), loader.installerUrl,
+        installer, loader.displayName, context.signal);
+      const installerArguments = (loader.installerArguments ?? ['--install-client', '{minecraftDirectory}'])
+        .map((argument) => argument.replaceAll('{minecraftDirectory}', mappedMc));
+      await backend.runJava(backendJava, [
+        '-jar', await backend.mapPath(installer, backendOptions), ...installerArguments
+      ], cwd, backendOptions, installContext);
+    } else if (!profile) {
+      await backend.runJava(backendJava, [
+        ...launcherArgs(mappedLauncher), '--command', loader.installCommand, spec.gameVersion,
+        '--uid', loader.version, '--java', String(spec.javaVersion)
+      ], cwd, backendOptions, installContext);
+    }
+    profile ??= (await readdir(versions)).find(name => profilePattern.test(name));
+    if (!profile || !await exists(join(versions, profile, `${profile}.json`))) {
+      throw new Error(`Missing ${loader.displayName} ${loader.version} profile after installation`);
+    }
+    // HeadlessMC resolves the inherited client through Fabric's own profile.
+    if (loader.id === 'fabric') {
+      await copyFile(join(versions, spec.gameVersion, `${spec.gameVersion}.jar`),
+        join(versions, profile, `${profile}.jar`), constants.COPYFILE_FICLONE);
+    }
+    // `download` fetches only version metadata. Resolve assets, natives and
+    // libraries before publishing the template, without starting the client.
+    await backend.runJava(backendJava, [
+      ...launcherArgs(mappedLauncher), '--command', 'launch', loader.profileRegex, '-regex', '-prepare'
+    ], cwd, backendOptions, installContext);
+  });
+  const [backendGame, backendMinecraft, backendToken, backendHmc] = await Promise.all([
+    backend.mapPath(gameDirectory, backendOptions),
+    backend.mapPath(minecraftDirectory, backendOptions),
+    backend.mapPath(context.endpoint.tokenFile, backendOptions),
+    backend.mapPath(hmcJar, backendOptions)
+  ]);
   const gameArgs = options.server
     ? `--quickPlayMultiplayer ${options.server}`
     : '';
+  const debugPort = context.runtime.options.jdwpPort;
+  const audio = options.audioCapture === true ? ' -Dmchd.audioCapture=true' : '';
+  const debug = Number.isInteger(debugPort)
+    ? ` -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:${debugPort}` : '';
   await writeFile(join(hmcDirectory, 'config.properties'), [
     `hmc.java.versions=${escapeProperty(backendJava)}`,
     `hmc.gamedir=${escapeProperty(backendGame)}`,
@@ -226,77 +354,23 @@ async function prepare(
     ...(gameArgs ? [`hmc.gameargs=${escapeProperty(gameArgs)}`] : []),
     'hmc.rethrow.launch.exceptions=true',
     'hmc.exit.on.failed.command=true',
-    `hmc.jvmargs=-Djava.awt.headless=true -Dmchd.tokenFileBase64=${Buffer.from(backendToken).toString('base64url')} -Dmchd.host=${context.endpoint.host} -Dmchd.port=${context.endpoint.port}`,
+    `hmc.jvmargs=-Djava.awt.headless=true -Dmchd.tokenFileBase64=${Buffer.from(backendToken).toString('base64url')} -Dmchd.host=${context.endpoint.host} -Dmchd.port=${context.endpoint.port}${debug}${audio}`,
     ''
   ].join('\n'));
-
-  await backend.runJava(backendJava, [
-    '-jar', backendHmc, '--command', 'download', spec.gameVersion, '-noredownload'
-  ], runtimeDirectory, backendOptions, backendContext);
-  const installMarker = join(
-    minecraftDirectory,
-    `.mchd-${loader.id}-${loader.version}.installed`
-  );
-  const installed = loader.installerUrl
-    ? await exists(installMarker)
-    : await hasInstalledProfile(minecraftDirectory, loader.profileRegex);
-  if (!installed) {
-    if (loader.installerUrl) {
-      await ensureLauncherProfile(minecraftDirectory);
-      const installer = join(runtimeDirectory, `${loader.id}-${loader.version}-installer.jar`);
-      await downloadIfMissing(loader.installerUrl, installer, loader.displayName);
-      const backendInstaller = await backend.mapPath(installer, backendOptions);
-      const installerArguments = (loader.installerArguments
-        ?? ['--install-client', '{minecraftDirectory}'])
-        .map((argument) => argument.replaceAll('{minecraftDirectory}', backendMinecraft));
-      await backend.runJava(backendJava, [
-        '-jar', backendInstaller, ...installerArguments
-      ], runtimeDirectory, backendOptions, backendContext);
-      await writeFile(installMarker, `${loader.version}\n`);
-    } else {
-      await backend.runJava(backendJava, [
-        '-jar', backendHmc, '--command', loader.installCommand, spec.gameVersion,
-        '--uid', loader.version, '--java', String(spec.javaVersion)
-      ], runtimeDirectory, backendOptions, backendContext);
-    }
-  }
 
   return {
     ...await backend.launchJava(
       backendJava,
       [
-        '-jar', backendHmc, '--command', 'launch', loader.profileRegex, '-regex'
+        ...launcherArgs(backendHmc), '--command', 'launch', loader.profileRegex, '-regex'
       ],
       runtimeDirectory,
-      { LIBGL_ALWAYS_SOFTWARE: '1' },
+      { LIBGL_ALWAYS_SOFTWARE: '1', SDL_VIDEO_FORCE_EGL: '1' },
       backendOptions,
       backendContext
     ),
     endpoint: context.endpoint
   };
-}
-
-async function downloadIfMissing(url: string, path: string, name: string): Promise<void> {
-  if (await exists(path)) {
-    return;
-  }
-  let failure = 'unknown error';
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-      if (response.ok) {
-        await writeFile(path, new Uint8Array(await response.arrayBuffer()));
-        return;
-      }
-      failure = `HTTP ${response.status}`;
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-    if (attempt < 5) {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, attempt * 1_000));
-    }
-  }
-  throw new Error(`Could not download ${name}: ${failure}`);
 }
 
 async function ensureLauncherProfile(minecraftDirectory: string): Promise<void> {
@@ -306,18 +380,6 @@ async function ensureLauncherProfile(minecraftDirectory: string): Promise<void> 
   }
   await mkdir(minecraftDirectory, { recursive: true });
   await writeFile(profile, '{}\n');
-}
-
-async function hasInstalledProfile(
-  minecraftDirectory: string,
-  profileRegex: string
-): Promise<boolean> {
-  const versionsDirectory = join(minecraftDirectory, 'versions');
-  if (!await exists(versionsDirectory)) {
-    return false;
-  }
-  const pattern = new RegExp(profileRegex);
-  return (await readdir(versionsDirectory)).some((name) => pattern.test(name));
 }
 
 async function clearStaleSession(context: AdapterContext): Promise<void> {
@@ -423,15 +485,10 @@ async function launch(
     throw new Error('Headless runtime did not provide a process ID');
   }
 
-  const stoppedFile = join(dirname(runtime.endpoint.tokenFile), 'stopped');
   const exited = new Promise<number>((resolveExit, reject) => {
     child.once('error', reject);
-    child.once('exit', (code, signal) => {
-      void exists(stoppedFile).then(
-        (expectedStop) => resolveExit(expectedStop ? 0 : (code ?? (signal ? 128 : 1))),
-        reject
-      );
-    });
+    // The stopped marker means the bridge closed, not that the JVM saved and exited.
+    child.once('exit', (code, signal) => resolveExit(code ?? (signal ? 128 : 1)));
   });
   return {
     pid: child.pid,
@@ -445,31 +502,45 @@ async function launch(
             runtime.stopCommand.cwd,
             runtime.stopCommand.env
           );
-        } else if (process.platform === 'win32') {
-          child.kill('SIGTERM');
         } else {
-          process.kill(-child.pid!, 'SIGTERM');
+          await signalProcessTree(child.pid!, false);
         }
       }
       const completed = await Promise.race([
         exited.then(() => true),
         new Promise<boolean>((resolveTimeout) => {
-          setTimeout(() => resolveTimeout(false), 5_000);
+          setTimeout(() => resolveTimeout(false), 5_000).unref();
         })
       ]);
       if (!completed && child.exitCode === null) {
-        if (process.platform === 'win32') {
-          child.kill('SIGKILL');
-        } else {
-          process.kill(-child.pid!, 'SIGKILL');
-        }
+        await signalProcessTree(child.pid!, true);
       }
       await Promise.race([
         exited,
-        new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 2_000))
+        new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 2_000).unref())
       ]);
     }
   };
+}
+
+async function signalProcessTree(pid: number, force: boolean): Promise<void> {
+  if (process.platform === 'win32') {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const killer = spawn('taskkill', [
+      '/PID', String(pid), '/T', ...(force ? ['/F'] : [])
+    ], { stdio: 'ignore' });
+    killer.once('error', () => resolve());
+    killer.once('exit', () => resolve());
+    await promise;
+    return;
+  }
+  try {
+    process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+      throw error;
+    }
+  }
 }
 
 async function prepareBridge(
@@ -522,6 +593,9 @@ async function discoverModArtifacts(
       if (name.endsWith('.jar')
           && !name.includes('-sources')
           && !name.includes('-raw')
+          && !name.includes('-dev-shadow')
+          && !name.endsWith('-dev.jar')
+          && !name.endsWith('-javadoc.jar')
           && await containsLoaderMetadata(join(directory, name), metadata)) {
         artifacts.push(join(directory, name));
       }

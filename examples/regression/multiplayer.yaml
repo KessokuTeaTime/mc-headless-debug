@@ -1,0 +1,14 @@
+schemaVersion: 1
+name: Shared chest under network delay
+steps:
+  - target: bob
+    network: {action: apply, delayMs: 80, jitterMs: 10, lossPercent: 0.5}
+  - compare: {kind: players, targets: [alice, bob], timeoutMs: 5000}
+  - compare: {kind: container, targets: [alice, bob], timeoutMs: 5000}
+  - target: bob
+    network: {action: reset}
+  - target: bob
+    network: {action: disconnect}
+  - target: bob
+    network: {action: reconnect}
+  - compare: {kind: players, targets: [alice, bob], timeoutMs: 10000}

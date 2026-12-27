@@ -25,6 +25,7 @@ RUN --mount=type=cache,id=mchd-apt-archives-${TARGETARCH},target=/var/cache/apt,
         DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 --fix-broken install -y --fix-missing \
         || true; \
         DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --fix-missing --no-install-recommends \
+            libegl1 libegl-mesa0 libgl1 libxrandr2 libxi6 libxcursor1 libxtst6 libxinerama1 \
             libgl1-mesa-dri \
             libglx-mesa0 \
             libopenal1 \

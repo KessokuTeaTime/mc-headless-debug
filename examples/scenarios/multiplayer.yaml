@@ -1,0 +1,23 @@
+schemaVersion: 1
+name: Multiplayer presence
+steps:
+  - barrier:
+      targets: [alice, bob]
+      condition: worldReady
+      timeoutMs: 130000
+  - target: server
+    call: server.command
+    with: { command: list }
+    saveAs: server-players
+  - parallel:
+      - target: alice
+        call: player.list
+        assert: { path: length, equals: 2 }
+        saveAs: alice-players
+      - target: bob
+        call: player.list
+        assert: { path: length, equals: 2 }
+        saveAs: bob-players
+  - target: alice
+    call: chat.send
+    with: { message: Hello Bob }

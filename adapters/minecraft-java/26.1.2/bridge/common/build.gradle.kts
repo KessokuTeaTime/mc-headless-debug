@@ -9,7 +9,9 @@ val sharedBridge = rootProject.file("../../26.2/bridge/common/src/main/java/dev/
 tasks.compileJava {
 	source(fileTree(sharedBridge) {
 		exclude("MinecraftAccess.java")
+		exclude("LanPublisher.java")
 	})
+	source(rootProject.file("../../1.21.1/bridge/common/src/main/java/dev/mchd/bridge/LanPublisher.java"))
 }
 
 dependencies {

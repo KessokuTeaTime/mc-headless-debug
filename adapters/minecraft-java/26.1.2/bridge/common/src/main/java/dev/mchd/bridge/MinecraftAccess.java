@@ -2,6 +2,7 @@ package dev.mchd.bridge;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.ChatComponent;
 import net.minecraft.client.gui.screens.Overlay;
 import net.minecraft.client.gui.screens.Screen;
 
@@ -21,7 +22,21 @@ final class MinecraftAccess {
 		minecraft.setScreen(screen);
 	}
 
+	static void submitReadback() {
+		// 26.1 submits texture copies immediately; flush before polling fences.
+		org.lwjgl.opengl.GL11.glFlush();
+	}
+
 	static RenderTarget mainRenderTarget(Minecraft minecraft) {
 		return minecraft.getMainRenderTarget();
+	}
+
+	static ChatComponent chat(Minecraft minecraft) {
+		return minecraft.gui.getChat();
+	}
+
+	static void setGuiScale(Minecraft minecraft, int scale) {
+		minecraft.options.guiScale().set(scale);
+		minecraft.resizeGui();
 	}
 }

@@ -51,13 +51,69 @@ export type RpcMethod = z.infer<typeof rpcMethodSchema>;
 
 export const rpcTimeoutSchema = z.int().positive().max(600_000).default(30_000);
 
-export const scenarioStepSchema = z.object({
+export const scenarioTargetSchema = z.string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+  .refine((target) => target !== '.' && target !== '..', 'Invalid scenario target');
+
+export const scenarioAssertionSchema = z.object({
+  path: z.string().min(1).optional(),
+  equals: z.unknown()
+}).strict().refine(
+  (assertion) => Object.hasOwn(assertion, 'equals'),
+  { message: 'Scenario assertion must specify equals', path: ['equals'] }
+);
+export type ScenarioAssertion = z.infer<typeof scenarioAssertionSchema>;
+
+export const scenarioCallStepSchema = z.object({
   name: z.string().min(1).optional(),
+  target: scenarioTargetSchema.optional(),
   call: rpcMethodSchema,
   with: z.record(z.string(), z.unknown()).default({}),
   timeoutMs: rpcTimeoutSchema,
-  saveAs: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).optional()
+  saveAs: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).optional(),
+  assert: scenarioAssertionSchema.optional()
+}).strict();
+export type ScenarioCallStep = z.infer<typeof scenarioCallStepSchema>;
+
+export const scenarioParallelStepSchema = z.object({
+  name: z.string().min(1).optional(),
+  parallel: z.array(scenarioCallStepSchema).min(1)
+}).strict();
+export type ScenarioParallelStep = z.infer<typeof scenarioParallelStepSchema>;
+
+export const scenarioBarrierSchema = z.object({
+  targets: z.array(scenarioTargetSchema).min(2),
+  condition: z.string().min(1),
+  with: z.record(z.string(), z.unknown()).default({}),
+  timeoutMs: rpcTimeoutSchema
+}).strict().superRefine((barrier, context) => {
+  const seen = new Set<string>();
+  for (const [index, target] of barrier.targets.entries()) {
+    if (seen.has(target)) {
+      context.addIssue({
+        code: 'custom',
+        message: `Duplicate barrier target: ${target}`,
+        path: ['targets', index]
+      });
+    }
+    seen.add(target);
+  }
 });
+export type ScenarioBarrier = z.infer<typeof scenarioBarrierSchema>;
+
+export const scenarioBarrierStepSchema = z.object({
+  name: z.string().min(1).optional(),
+  barrier: scenarioBarrierSchema
+}).strict();
+export type ScenarioBarrierStep = z.infer<typeof scenarioBarrierStepSchema>;
+
+export const scenarioStepSchema = z.union([
+  scenarioCallStepSchema,
+  scenarioParallelStepSchema,
+  scenarioBarrierStepSchema
+]);
 export type ScenarioStep = z.infer<typeof scenarioStepSchema>;
 
 export const scenarioSchema = z.object({
@@ -65,6 +121,26 @@ export const scenarioSchema = z.object({
   name: z.string().min(1),
   runtime: runtimeSchema.partial().optional(),
   steps: z.array(scenarioStepSchema).min(1)
+}).superRefine((scenario, context) => {
+  const saves = new Set<string>();
+  for (const [stepIndex, step] of scenario.steps.entries()) {
+    const calls = 'parallel' in step ? step.parallel : 'call' in step ? [step] : [];
+    for (const [parallelIndex, call] of calls.entries()) {
+      if (call.saveAs === undefined) continue;
+      const path = 'parallel' in step
+        ? ['steps', stepIndex, 'parallel', parallelIndex, 'saveAs']
+        : ['steps', stepIndex, 'saveAs'];
+      if (saves.has(call.saveAs)) {
+        context.addIssue({
+          code: 'custom',
+          message: `Duplicate scenario saveAs: ${call.saveAs}`,
+          path
+        });
+      } else {
+        saves.add(call.saveAs);
+      }
+    }
+  }
 });
 export type Scenario = z.infer<typeof scenarioSchema>;
 

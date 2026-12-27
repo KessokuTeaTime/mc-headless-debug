@@ -19,7 +19,9 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: |
+            21
+            25
       - uses: gradle/actions/setup-gradle@v6
       - name: Enable pnpm
         run: |
@@ -31,9 +33,9 @@ jobs:
           pnpm check
           pnpm test
           pnpm build
-      - name: Build Minecraft 26.1.2 bridges
-        working-directory: adapters/minecraft-java/26.1.2/bridge
-        run: ./gradlew build --console=plain
-      - name: Build Minecraft 26.2 bridges
-        working-directory: adapters/minecraft-java/26.2/bridge
-        run: ./gradlew build --console=plain
+      - name: Verify JVM breakpoints and incremental class replacement
+        run: node .github/scripts/debug-smoke.mjs
+      - name: Build all Minecraft bridges
+        run: pnpm build:bridges
+      - name: Verify npm publication tarballs
+        run: pnpm package:smoke

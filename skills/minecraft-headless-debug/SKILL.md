@@ -7,18 +7,83 @@ description: Launch and manipulate real Minecraft Java clients headlessly with M
 
 Use `mchd` instead of launching a local game window when a Minecraft mod needs runtime or visual debugging.
 
+Prefer Docker. Never mute Minecraft's sliders for isolation. Use `mchd call audio.inspect --session demo --target alice` (`minecraft_call` method `audio.inspect`) and verify `loaded` and `noOutput` before testing sound. Check `sources` for the expected event, `playing` state and nonzero gain. For an explicitly approved desktop launch only, use `mchd silent -- ./gradlew --no-daemon :fabric:runClient`, not bare Gradle. This covers OpenAL Soft and SDL, not independent native audio libraries.
+
+For real sound evidence, launch with `mchd client start alice --session demo --audio` (MCP `minecraft_session` with `audioCapture: true`). This enables silent loopback, not continuous recording. Use `mchd audio record --duration-ms 3000 --session demo --target alice`, or bracket the event with `audio start` and `audio stop` on that target. Stop within 60 s and before closing or reloading. Use `mchd audio slice <wav> --from-ms 100 --to-ms 900` or `mchd audio spectrum <wav>` offline. MCP `minecraft_audio` accepts `request: {action: "record", durationMs: 3000}` or `{action: "slice" | "spectrum", file, fromMs, toMs}`; set `inline: true` for audio up to 10 s or a spectrogram PNG. Never play back on the user's speakers. Distinguish listening from inspecting levels or a spectrogram.
+
 ## Workflow
 
-1. Run `mchd doctor`.
-2. Run `mchd init` if the repository has no `mchd.config.yaml`.
-3. Build the mod with its existing Gradle tasks.
-4. Start the configured headless runtime with `mchd run`.
-5. Use `mchd scenario run <file>` for reproducible work.
-6. Use `mchd call gui.inspect`, `mchd call screenshot.capture`, and related bridge methods for interactive diagnosis.
-7. Read artifacts from the configured artifacts directory.
-8. Stop the client with `mchd call runtime.stop`.
+1. From a trusted Gradle project run `mchd init --detect --preview` (or `mchd init --loader fabric --preview` for a dual-loader build). Check version, loader, JARs and missing dependencies. Install the matching adapter in the project. Repeat without `--preview` only if no config exists. Add `--backend docker` for isolation, `--debug` for JDI. For a standalone mod use `mchd init --adapter minecraft-java/26.3/fabric --backend docker --mods <jar...>` with all required JARs. Use prebuilt runtime JARs, not sources. Do not run untrusted builds or mods.
+2. Run `mchd doctor --json`. In an initialized project `mchd smoke` runs preflight, launches a disposable client, creates a world, asserts readiness, captures the HUD and cleans up. Check `passed`, `rows[].errors`, `exitCode` and the report path. `mchd warmup` only checks startup. All can load project code. MCP: `minecraft_init` previews by default; `minecraft_smoke` runs the generated suite. Allow enough time for the first installation.
+3. Use a managed session below. On failure run `mchd diagnose --session demo --target alice` before retrying; inspect the evidence, not just the category.
+4. For transitions use `mchd burst --session demo --target alice --key 290 --frames 8` (F1 plus consecutive PNGs, rendering must be enabled). Check frame numbers and the actual pixels.
+5. Stop the session. Preview `mchd session prune demo` before requesting removal of rebuildable private installations. Only pass `--apply` with permission.
+
+MCP: `minecraft_environment` with `action: doctor`, `warmup`, `diagnose` or `prune`; `minecraft_burst` with `session`, `target`, optional `key` and `frames`.
+
+Put an optional destination before the JAR list: `mchd init <directory> --adapter <id> --mods <jar...>`. Paths in `--mods` are relative to that destination. For disposable `smoke`, `assist verify` or `regress` runs, check that each owned row reports exit code 0 and its session is absent from `mchd session list`. Do not remove unrelated sessions. `connected: false` describes the starting network configuration, not cleanup.
 
 Never expose the bridge beyond loopback or print its token. Prefer deterministic tick waits and explicit state assertions over wall-clock sleeps.
+
+## Automated investigations and shared clients
+
+Start with `mchd inquire inquiry.yaml` to review the strategy before `--run`. Supply a session for diagnostics, an experiment for visual controls or a scenario ending with a supported assertion for failure reconstruction. Use `mchd service` or `minecraft_service` to coordinate clients when a broker is running. Never print a lease token. Use `MCHD_LEASE` privately for leased mutations and release. Check `health` before intervening. Do not take over a human-controlled client.
+
+## Persistent clients
+
+For work across invocations, use `mchd session create demo --backend docker` and `mchd client start alice --session demo` instead of `mchd run`. Check `mchd session list` before creating another client. Pass `--session demo --target alice` to `wait menuReady`, `observe --screenshot`, `act click --text <label>`, `call` and `scenario run`. Use the exact label from the current observation. Stop with `mchd session stop demo`; `view --session demo --target alice` reads the last observation offline. Do not destroy saved worlds without permission.
+
+`client start` is asynchronous. Inspect `mchd client status alice --session demo` or `minecraft_session` with `action: clientStatus` before acting. `ready` confirms the running game's authenticated bridge, not necessarily its title screen. On `crashed`, read the reported log before retrying. Do not treat a readable token as proof of readiness.
+
+## Multiplayer
+
+Use a disposable world and a matching runnable server JAR. Never accept the Minecraft EULA for the user. After user acceptance, `server start server --session demo --jar <path>` uses the server's saved `eula.txt`. Wait for `wait ready --session demo --target server`, then `client start alice --session demo --connect server` and repeat for Bob. `wait worldReady` each player. Use `server command server list --session demo` for authoritative presence. `act chat`, `act use-block`, `act hover --slot`, `act scale` and `compare alice bob --session demo` support shared-world inspection. Re-observe after scale or screen changes; never reuse a reference from another instance. Use `examples/scenarios/multiplayer.yaml` for a two-player barrier and assertions; barriers do not lock game ticks.
+
+## Execution
+
+Use `pause --session demo`, `step --ticks 1 --session demo`, then `step --frames 1 --session demo` before observing new pixels. `clocks` reports independent counters. Use `--scope server` or `--scope client` to isolate one simulation and `--target` to narrow the selection. `break when 'health < 10'` and `break wait` require a client; a hit freezes that client only. `timeline --session demo` reads recorded actions and changes. Always resume or stop the session before handing it back unless the user wants it paused.
+
+## Trace writes and verify a fix
+
+Use `debug watch --class-name <owner> --field <name>` on a managed JDI client. With `--trace`, collect and clear events via `debug drain`; check `overflow`. Review `cause plan actions.yaml` before launching `cause trace actions.yaml --setup world.yaml`. `cause verify actions.yaml --from <report.json> --replace <original.jar> --candidate <new.jar> --guards checks.yaml` compares two fresh branches. Read `events.json` before assigning cause: a target-method overlap does not prove a Mixin ran. Only report `verified` for the tested inputs and guards. MCP: `minecraft_cause`.
+
+## Virtual animation time
+
+`mchd clock freeze|advance|rate|break|wait|status|clear|resume` controls client Minecraft Util time, not simulation or wall deadlines. `clock break --at-ms 200` stops on the rendered frame; arm JDI method `dev.mchd.bridge.VirtualClock.breakpoint` for JVM inspection, then resume JDI before game RPCs. Release manual clock control before `mchd animation capture --samples '[{"atMs":0,"key":290},{"atMs":200},{"atMs":400,"key":290},{"atMs":800}]'`. Keys fire after each sample. Use `animation analyze` for curves and `animation diff` for matched schedules. MCP: `minecraft_clock`, `minecraft_animation`. For timed F1 checks pass `--temporal '{"durationMs":400,"frames":8}'` to `assist verify --feature hud`.
+
+## Reproduction
+
+For a local state assertion use `mchd investigate run actions.yaml --setup create-world.yaml --budget 4`. The final step must assert a lifecycle field or player health/selectedSlot. Read `outcome` and `location` before blaming an input: `diverged` is not a reproduction. `investigate locate <trace.json>` is offline. `investigate recover <before-N.json> --branch inspect` reconstructs a pre-action state and leaves a live client. Keep the source session, snapshot and report together. Share `reproduce.yaml` only after `standalone.confirmed`. For multiplayer, fork the full session with `snapshot fork <snapshot> <branch> --session <source>`; manually reopen singleplayer saves via `world.open`. MCP: `minecraft_investigate` and `minecraft_snapshot`.
+
+On a disposable session, checkpoint with `snapshot create before --session demo` before recording. Use `record start`, perform the reproduction, then `record stop` and `scenario export --output reproduce.yaml` with the same session. Inspect the YAML for sensitive data and destructive operations. Restoring a checkpoint replaces game files and restarts live instances; obtain permission before replacing user state. Re-establish the original screen or world before `replay`. This is action replay, not JVM rewind.
+
+## Viewer handoff
+
+`mchd viewer --session demo` prints a private loopback URL. Keep the process running during handoff. While a human controls the client, do not retry rejected input. After release, run `observe` for that target and re-evaluate the current screen before acting.
+
+## JVM debugging
+
+For opted-in managed sessions (`runtime.options.debug: true`, host JDK 21+), use `mchd debug status --session demo --target alice` or MCP `minecraft_debug`. Arm `method`, `line` or `exception`; inspect `stack`, `locals`, `fields` and step `into`, `over` or `out`. A JVM stop freezes the bridge. Clear recurring breakpoints and use **debug resume** before waiting on game RPCs. Avoid copying sensitive variable values into reports.
+
+## Change-driven debugging
+
+Use `mchd assist inspect` for metadata and source candidates. Add `--stack <file>` or a managed session and target to correlate crash or suspended JVM frames. `mchd assist plan --changed <paths...>` emits reviewable YAML. `mchd assist verify --feature hud --duration-ms 400 --frames 8` launches an isolated survival client and checks F1 fade and restoration; inspect `temporal.png`, not just the exit code. Other probes: `inventory`, `world`, `config --label <text>`, `network --session <name> --peer bob`. Pass `--before <report.json>` to compare a subsequent equivalent verification. MCP: `minecraft_assist` with `action` set to `inspect`, `plan`, `verify`, `diff` or `refresh`.
+
+`refresh` changes a running JVM. Only on permission, use `mchd assist refresh --session demo --target alice --build` for a trusted project with JDI and explicit mod paths. Clear breakpoints and resume first. Do not automatically restart on HotSwap rejection; `--restart` interrupts the client and loses transient state.
+
+## HUD behavior and compatibility
+
+`observe --screenshot` includes `crosshair`. For a reachable target in a disposable singleplayer world use `mchd focus --session demo --target alice --at 0,102,0 --block cobblestone --item stone_pickaxe --size 1280x720 --scale 2 --cycle K --shots 3 --ticks 28`. This changes the world block, aim, held stack and mod style. Add `--sneak` for labels revealed by holding Shift. Inspect the center strip, not just the estimated break time. Omit mutations for read-only captures. MCP: `minecraft_focus`. Use `wait ticks 28` on a running client, not `step`; `block.inspect` requires `{"position":[0,102,0]}`.
+
+Use `mchd behavior locate <png>` for actual hotbar and heart bounds. Review `mchd behavior plan <experiment.yaml>` before running trusted JARs with `mchd behavior run <experiment.yaml>` or `minecraft_behavior`. Give each subject a `name`, `jar` and `source` or explicit `checks` (`vertical-hotbar`, `hud-fade`). The base config lists shared dependencies, not the subjects. The rotation probe clicks the hotbar center in the pause menu. Compare the actual frames before and after. `control-failed` and `inconclusive` do not establish a mod conflict. For `reproduced-conflict`, cite the confirmed subset and check shared Mixin targets against the source; do not infer fault from overlap alone.
+
+## Multi-project lab
+
+Use `mchd lab status lab.yaml` before starting a trusted batch. `lab warm` reserves disposable menu clients for prebuilt JARs. `lab run lab.yaml --jobs widgets vertical` consumes each once and frees unselected clients. Read each row's `errors`, `report`, `status` and `comparison`; retry failures with `--failed`. For continuous checks use `lab watch lab.yaml` or schedule `minecraft_lab` with `action: run`, `file` and `changed: true`. Stop idle clients with `lab stop lab.yaml` before moving the manifest. Never use a warm client as a persistent debugging session.
+
+## Regression checks
+
+Use `mchd regress suite.yaml` for disposable cases, or pass `--session coop --target alice` for a prepared multiplayer fixture. Inspect `report.json`, `junit.xml`, `reproduce.yaml` and case evidence in the returned directory. Never replace PNG baselines just to make a failure pass. Network shaping affects the test client's outgoing bridge traffic too; reset it before interactive diagnosis. MCP exposes `minecraft_regress`, `minecraft_network` and `minecraft_consistency`.
 
 ## Common calls
 

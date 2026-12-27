@@ -10,6 +10,15 @@ import { pathToFileURL } from 'node:url';
 
 export const ENGINE_API_VERSION = 1;
 
+// No trailing comma: OpenAL Soft must not fall back to a physical device.
+export const silentAudioEnvironment = {
+  ALSOFT_DRIVERS: 'null',
+  SDL_AUDIODRIVER: 'dummy',
+  SDL_AUDIO_DRIVER: 'dummy',
+  PULSE_SERVER: 'unix:/dev/null',
+  PIPEWIRE_REMOTE: '/dev/null'
+} as const;
+
 export interface AdapterContext {
   projectRoot: string;
   stateDirectory: string;

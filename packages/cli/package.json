@@ -7,11 +7,16 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "engines": { "node": ">=24" },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/.tsbuildinfo",
+    "viewer",
+    "debug"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node -e \"require('node:fs').copyFileSync('../../skills/minecraft-headless-debug/SKILL.md','dist/SKILL.md')\"",
     "check": "tsc -b --pretty false",
     "test": "vitest run src",
     "dev": "tsx src/cli.ts",
@@ -28,9 +33,11 @@
     "pixelmatch": "7.2.0",
     "pngjs": "7.0.0",
     "yaml": "2.9.0",
+    "yauzl": "3.4.0",
     "zod": "4.4.3"
   },
   "devDependencies": {
-    "@types/pngjs": "6.0.5"
+    "@types/pngjs": "6.0.5",
+    "@types/yauzl": "3.4.0"
   }
 }

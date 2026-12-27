@@ -10,6 +10,7 @@ const repositoryRoot = resolve(packageDirectory, '..', '..');
 const spec: MinecraftAdapterSpec = {
   gameVersion: '26.2',
   javaVersion: 25,
+  dockerPlatform: 'linux/amd64',
   packageDirectory,
   bridgeSourceDirectory: join(
     repositoryRoot,
@@ -32,10 +33,10 @@ const spec: MinecraftAdapterSpec = {
     neoforge: {
       id: 'neoforge',
       displayName: 'NeoForge',
-      version: '26.2.0.25-beta',
+      version: '26.2.0.32-beta',
       installCommand: 'neoforge',
-      installerUrl: 'https://maven.neoforged.net/releases/net/neoforged/neoforge/26.2.0.25-beta/neoforge-26.2.0.25-beta-installer.jar',
-      profileRegex: '.*neoforge-26\\.2\\.0\\.25-beta.*',
+      installerUrl: 'https://maven.neoforged.net/releases/net/neoforged/neoforge/26.2.0.32-beta/neoforge-26.2.0.32-beta-installer.jar',
+      profileRegex: '.*neoforge-26\\.2\\.0\\.32-beta.*',
       metadata: 'META-INF/neoforge.mods.toml',
       bridgeArtifact: 'neoforge.jar',
       bridgeTask: ':neoforge:shadowJar'

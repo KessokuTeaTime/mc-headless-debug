@@ -9,7 +9,11 @@ steps:
       gameMode: creative
       difficulty: peaceful
       allowCommands: true
-    timeoutMs: 120000
+    timeoutMs: 240000
+  - name: Verify silent OpenAL playback device
+    call: audio.inspect
+    assert: { path: noOutput, equals: true }
+    saveAs: audio
   - name: Configure the environment
     call: world.configure
     with:

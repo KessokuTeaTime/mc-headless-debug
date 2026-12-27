@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { access, chmod } from 'node:fs/promises';
+import { access, chmod, mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import type { AdapterCheck, ProcessCommand } from '@mc-headless-debug/engine';
+import { silentAudioEnvironment, type AdapterCheck, type ProcessCommand } from '@mc-headless-debug/engine';
 
 const DOCKER_PROXY_PORT = 65000;
 
@@ -15,6 +15,7 @@ export interface BackendOptions {
   java?: string;
   javaVersion?: number;
   publishPorts?: number[];
+  sessionNetwork?: string;
 }
 
 export interface BackendContext {
@@ -42,7 +43,7 @@ export interface HostBackend {
     env: Record<string, string>,
     options: BackendOptions,
     context: BackendContext
-  ): Promise<ProcessCommand>;
+  ): Promise<ProcessCommand & { stopCommand?: ProcessCommand }>;
 }
 
 export function resolveHostBackend(id: string): HostBackend {
@@ -82,16 +83,22 @@ function nativeBackend(actions: boolean): HostBackend {
     async mapPath(path) {
       return path;
     },
-    async prepare() {},
+    async prepare(_options, context) {
+      await prepareDesktop(context);
+    },
     async runJava(java, args, cwd) {
       await run(java, args, cwd);
     },
-    async launchJava(java, args, cwd, env) {
+    async launchJava(java, args, cwd, env, _options, context) {
       return {
         command: 'xvfb-run',
-        args: [java, '-Dhmc.check.xvfb=true', ...args],
+        args: [
+          '--auto-servernum',
+          '--server-args=-screen 0 1280x1024x24 -nolisten tcp -noreset',
+          java, '-Dhmc.check.xvfb=true', ...args
+        ],
         cwd,
-        env
+        env: { ...env, ...desktopPaths(context), ...silentAudioEnvironment }
       };
     }
   };
@@ -120,7 +127,8 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
     async mapPath(path) {
       return path;
     },
-    async prepare(options) {
+    async prepare(options, context) {
+      await prepareDesktop(context);
       const image = dockerImage(options);
       if (await succeeds('docker', ['image', 'inspect', image])) {
         return;
@@ -141,7 +149,6 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
         'run', '--rm',
         ...dockerPlatformArgs(options),
         '--entrypoint', 'java',
-        '--volume', `${context.projectRoot}:${context.projectRoot}`,
         '--volume', `${dirname(context.runtimeDirectory)}:${dirname(context.runtimeDirectory)}`,
         '--workdir', cwd,
         image,
@@ -155,25 +162,28 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
         .digest('hex')
         .slice(0, 12)}`;
       const publishPorts = options.publishPorts ?? [];
+      const display = isolatedDisplay(context.runtimeDirectory);
       if (publishPorts.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
         throw new Error('publishPorts must contain TCP port numbers from 1 to 65535');
       }
       return {
         command: 'docker',
         args: [
-          'run', '--rm',
+          'run', '--rm', '--init',
           ...dockerPlatformArgs(options),
           '--name', containerName,
+          ...(options.sessionNetwork ? ['--network', options.sessionNetwork] : []),
           '--publish', `127.0.0.1:${context.port}:${DOCKER_PROXY_PORT}`,
           ...publishPorts.flatMap((port) => [
             '--publish', `127.0.0.1:${port}:${port}`
           ]),
-          '--volume', `${context.projectRoot}:${context.projectRoot}`,
           '--volume', `${dirname(context.runtimeDirectory)}:${dirname(context.runtimeDirectory)}`,
           '--workdir', cwd,
           '--env', `MCHD_PORT=${context.port}`,
           '--env', `MCHD_PROXY_PORT=${DOCKER_PROXY_PORT}`,
-          ...Object.entries(env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
+          '--env', `MCHD_DISPLAY=${display}`,
+          ...Object.entries({ ...env, ...desktopPaths(context), ...silentAudioEnvironment })
+            .flatMap(([key, value]) => ['--env', `${key}=${value}`]),
           image,
           'java', '-Dhmc.check.xvfb=true', ...args
         ],
@@ -228,7 +238,9 @@ function wslBackend(): HostBackend {
       }
       return output;
     },
-    async prepare() {},
+    async prepare(_options, context) {
+      await prepareDesktop(context);
+    },
     async runJava(java, args, cwd, options) {
       const linuxCwd = await this.mapPath(cwd, options);
       await run('wsl.exe', [
@@ -238,22 +250,61 @@ function wslBackend(): HostBackend {
         ...args
       ], cwd);
     },
-    async launchJava(java, args, cwd, env, options) {
+    async launchJava(java, args, cwd, env, options, context) {
       const linuxCwd = await this.mapPath(cwd, options);
+      const desktopEntries = await Promise.all(
+        Object.entries(desktopPaths(context)).map(async ([key, path]) =>
+          [key, await this.mapPath(path, options)] as const)
+      );
       return {
         command: 'wsl.exe',
         args: [
           ...distributionArgs(options),
           '--cd', linuxCwd,
           '--exec', 'env',
-          ...Object.entries(env).map(([key, value]) => `${key}=${value}`),
-          'xvfb-run', java, '-Dhmc.check.xvfb=true', ...args
+          ...Object.entries({ ...env, ...Object.fromEntries(desktopEntries), ...silentAudioEnvironment })
+            .map(([key, value]) => `${key}=${value}`),
+          'xvfb-run', '--auto-servernum',
+          '--server-args=-screen 0 1280x1024x24 -nolisten tcp -noreset',
+          java, '-Dhmc.check.xvfb=true', ...args
         ],
         cwd,
         env: {}
       };
     }
   };
+}
+
+function desktopPaths(context: BackendContext) {
+  const desktop = join(context.runtimeDirectory, 'desktop');
+  return {
+    HOME: join(desktop, 'home'),
+    XDG_CONFIG_HOME: join(desktop, 'config'),
+    XDG_CACHE_HOME: join(desktop, 'cache'),
+    XDG_DATA_HOME: join(desktop, 'data'),
+    XDG_RUNTIME_DIR: join(desktop, 'run'),
+    ALSA_CONFIG_PATH: join(desktop, 'config', 'alsa.conf')
+  };
+}
+
+async function prepareDesktop(context: BackendContext): Promise<void> {
+  const environment = desktopPaths(context);
+  await Promise.all([
+    environment.HOME,
+    environment.XDG_CONFIG_HOME,
+    environment.XDG_CACHE_HOME,
+    environment.XDG_DATA_HOME,
+    environment.XDG_RUNTIME_DIR
+  ].map(async (directory) => {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await chmod(directory, 0o700);
+  }));
+  await writeFile(environment.ALSA_CONFIG_PATH, 'pcm.!default { type null }\n');
+}
+
+function isolatedDisplay(runtimeDirectory: string): number {
+  const digest = createHash('sha256').update(runtimeDirectory).digest();
+  return 100 + digest.readUInt16BE(0);
 }
 
 async function nativeChecks(java: string, expectedVersion: number): Promise<AdapterCheck[]> {
@@ -296,7 +347,7 @@ function dockerPlatformArgs(options: BackendOptions): string[] {
 function dockerImage(options: BackendOptions): string {
   const platform = options.dockerPlatform?.replace('/', '-');
   return options.dockerImage
-    ?? `mchd-runtime:java${options.javaVersion ?? 25}${platform ? `-${platform}` : ''}-v3`;
+    ?? `mchd-runtime:java${options.javaVersion ?? 25}${platform ? `-${platform}` : ''}-v5`;
 }
 
 function defaultJava(): string {

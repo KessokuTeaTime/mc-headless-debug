@@ -44,12 +44,13 @@ export function resolveScenarioRuntime(
 export function createAdapterContext(
   config: ProjectConfig,
   runtime: RuntimeConfig,
-  signal: AbortSignal
+  signal: AbortSignal,
+  stateDirectory = resolve(config.projectRoot, '.mchd')
 ): AdapterContext {
   const projectRoot = config.projectRoot;
   return {
     projectRoot,
-    stateDirectory: resolve(projectRoot, '.mchd'),
+    stateDirectory,
     artifactsDirectory: config.artifacts,
     runtime,
     endpoint: config.endpoint,
@@ -62,10 +63,13 @@ export function requireCapabilities(
   scenario: Scenario
 ): void {
   const available = new Set(adapter.manifest.capabilities);
+  const methods = scenario.steps.flatMap((step) => {
+    if ('call' in step) return [step.call];
+    if ('parallel' in step) return step.parallel.map((call) => call.call);
+    return ['wait.until'];
+  });
   const missing = [...new Set(
-    scenario.steps
-      .map((step) => step.call)
-      .filter((method) => !available.has(method) && !available.has('*'))
+    methods.filter((method) => !available.has(method) && !available.has('*'))
   )];
   if (missing.length > 0) {
     throw new Error(

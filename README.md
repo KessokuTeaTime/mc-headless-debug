@@ -28,9 +28,9 @@ It combines:
 
 The core engine is version-agnostic. It knows only adapter discovery, sessions, RPC, scenarios, capabilities, and artifacts. Minecraft versions, ModLoaders, mappings, Java versions, launchers, and game APIs are implemented by adapters.
 
-The TypeScript engine/protocol, CLI, scenario runner, MCP adapter, and agent skill are implemented. Fabric and NeoForge adapters for Minecraft 1.21.1, 26.1.2, and 26.2 provide Linux/Xvfb, Docker, WSL, and macOS runtimes plus a shared control bridge for lifecycle readiness, worlds, commands, gameplay probes, GUI and raw input, window sizing, screenshots, and deterministic tick/frame waits. Current boundaries are documented in [`docs/protocol.md`](docs/protocol.md#current-minecraft-bridge-boundaries).
+Fabric and NeoForge adapters support isolated clients, structured GUI observations, raw input, screenshots and tick/frame waits. Use managed sessions for dedicated servers and multiplayer scenarios. See [protocol boundaries](docs/protocol.md#current-minecraft-bridge-boundaries).
 
-The original CI prototype is proven on Fabric and NeoForge in [Faded Widgets run 29717600890](https://github.com/KessokuTeaTime/Faded-Widgets/actions/runs/29717600890). This repository includes its own adapter bridge smoke workflow for execution after upload.
+The [bridge smoke workflow](.github/workflows/bridge-smoke.yml) runs `examples/regression/bridge.yaml` against each supported adapter. Building a bridge alone does not establish compatibility. The smoke checks client startup, world creation and publishing, player and entity operations, GUI inspection, capture and shutdown. Third-party mods need their own regression scenarios.
 
 ## Supported adapters
 
@@ -38,7 +38,8 @@ The original CI prototype is proven on Fabric and NeoForge in [Faded Widgets run
 | --- | ---: | ---: | ---: |
 | 1.21.1 | 21 | 0.19.3 | 21.1.243 |
 | 26.1.2 | 25 | 0.19.3 | 26.1.2.86 |
-| 26.2 | 25 | 0.19.3 | 26.2.0.25-beta |
+| 26.2 | 25 | 0.19.3 | 26.2.0.32-beta |
+| 26.3 | 25 | 0.20.1 | 26.3.0.119 |
 
 Each version package exports both loader adapters, such as `minecraft-java/1.21.1/fabric`, `minecraft-java/26.1.2/neoforge`, and `minecraft-java/26.2/neoforge`.
 
@@ -55,9 +56,7 @@ See [`docs/adapters.md`](docs/adapters.md) for the adapter contract.
 
 ## Roadmap
 
-- Additional Minecraft-version and ModLoader adapters
-- Screenshot baselines and image-diff assertions
-- Structured traces and replayable input recordings
+See the [development roadmap](docs/roadmap.md) for milestones from persistent isolated sessions to multiplayer debugging, single-stepping and regression testing.
 
 ## Development
 
@@ -65,15 +64,61 @@ Requirements:
 
 - Node.js 24+
 - pnpm 11.15.1
-- Java 21 for Minecraft 1.21.1 and Java 25 for Minecraft 26.1.2 or 26.2
+- Java 21 for Minecraft 1.21.1 and Java 25 for supported 26.x versions
 
 ```bash
 pnpm install
 pnpm check
 pnpm test
 pnpm build
-pnpm --filter @mc-headless-debug/cli dev doctor
+pnpm build:bridges
+pnpm package:smoke
 ```
+
+`package:smoke` packs the built workspace without publishing it, installs the local tarballs into a temporary npm project, and checks the CLI, MCP tools, packaged assets and eight adapter imports. npm may fetch third-party dependencies. Do not substitute a successful package check for the game matrix.
+
+## First run in a Gradle project
+
+Use Node 24+, Docker with Linux container support, and the versioned adapter installed in the mod project. For JDI, also install a full host JDK 21+ with `jdk.jdi` and set `JAVA_HOME`. The Docker image provides the game's own Java runtime. For a release candidate without registry access to the workspace packages, run `pnpm build`, `pnpm build:bridges`, then `MCHD_SMOKE_KEEP=1 pnpm package:smoke`. This prints a temporary external consumer directory. Use its `node_modules/.bin/mchd` and `mchd-mcp` and create test projects underneath that directory so Node resolves the installed adapters. Remove the temporary workspace after collecting evidence.
+
+```bash
+mchd init --detect --preview
+mchd init --loader fabric --backend docker --debug
+mchd doctor --json
+mchd smoke
+```
+
+`--loader fabric` or `--loader neoforge` selects a loader and implies `--detect`. For dual-loader projects use it on the preview too. Detection reads Minecraft version pins from `gradle.properties` or `gradle/libs.versions.toml`, and mod metadata under `src/main/resources` and `build/libs` in the root or loader module. It never runs Gradle. Multiple matching artifacts are an error. Required client dependencies are matched against `mods/` and pinned Fabric API and Cloth Config artifacts in the local Gradle cache. No dependency downloads are performed by detection. For unsupported layouts, provide `--adapter` and `--mods` explicitly. Review missing dependencies and the installation command in the preview first.
+
+`init` writes new files only. A detected runtime JAR is pinned by path; rebuild it before testing changes. With no built JAR and no external dependencies the generated config uses Gradle discovery at launch. `smoke` runs preflight and `scenarios/smoke-suite.yaml` next to the config. It launches a disposable game, checks world readiness, captures a screenshot and returns a report path and exit status. Use `mchd smoke -c path/to/mchd.config.yaml` from another directory. Existing projects without this suite can run `mchd regress <suite>` instead. For controlled HUD timing use `mchd assist verify --feature hud --duration-ms 400 --frames 8`.
+
+For a managed `screenshot.capture` with `saveAs`, the PNG and its JSON reference stay together in the scenario artifacts directory, even after the game is removed. Find the directory in the regression step's `artifacts` field.
+
+`mchd skill` prints the packaged agent workflow. Configure your MCP client to launch `mchd-mcp` in the project directory, or supply absolute paths. `minecraft_init` defaults to read-only preview; `minecraft_smoke` runs the same smoke workflow as the CLI. Allow for a cold game install when setting tool deadlines.
+
+Isolated client profiles skip the first-run accessibility prompt so restored worlds can open from the title screen. Other accessibility preferences are preserved. `doctor` checks declared mod IDs, loader and Minecraft ranges where metadata is unambiguous; it does not execute a full loader dependency resolution. A successful preflight is not proof of gameplay compatibility.
+
+## Start with a built mod
+
+Install the matching adapter in the project (see [Agent installation](#agent-installation)), then run from its root:
+
+```bash
+mchd init --adapter minecraft-java/26.3/fabric --backend docker --mods build/libs/my-mod.jar
+mchd doctor --json
+mchd warmup
+mchd session create demo
+mchd client start alice --session demo
+mchd wait menuReady --session demo --target alice
+mchd scenario run scenarios/smoke.yaml --session demo --target alice
+mchd burst --session demo --target alice --key 290 --frames 8
+mchd session stop demo
+```
+
+`init` defaults to Linux native or Docker on other hosts. Pass all required mod JARs to `--mods`; omit it to build and discover Gradle outputs, or use `--bridge-only` for an unmodded bridge probe. `doctor` fails on missing configuration, unresolved adapters, missing explicit JARs or a missing host JDI toolchain when debug is enabled. `warmup` performs a real disposable launch and cleanup, retaining the installation cache and logs. Only run it in trusted projects: it can execute builds, download dependencies and build Docker images. The 26.x Docker defaults use `linux/amd64` for Minecraft's native libraries; ARM hosts need x86-64 emulation. Matching client, asset and library files from Gradle caches are verified against Minecraft metadata before reuse. This reduces downloads, but does not guarantee offline startup.
+
+`burst` records a reference PNG and 1–32 consecutive rendered frames with tick/frame indices in `frames.json`. The optional GLFW key is pressed and released once after the reference (290 = F1). Start with rendering enabled. This preserves frame order, not real-time animation speed. On slow software rendering a short transition can finish between frames.
+
+On failure run `mchd diagnose --session demo --target alice` before restarting. Findings include evidence excerpts and suggested actions; inspect raw logs privately before attributing a failure to a mod. `mchd session prune demo` previews rebuildable installation directories for a stopped session. Add `--apply` to reclaim only those directories; saved worlds, options, logs, snapshots and shared caches remain. MCP exposes `minecraft_environment` (`doctor`, `warmup`, `diagnose`, `prune`) and `minecraft_burst`.
 
 ## Configuration
 
@@ -96,7 +141,433 @@ adapters:
   minecraft-java/26.1.2/neoforge: "@mc-headless-debug/adapter-minecraft-java-26.1.2/neoforge"
   minecraft-java/26.2/fabric: "@mc-headless-debug/adapter-minecraft-java-26.2/fabric"
   minecraft-java/26.2/neoforge: "@mc-headless-debug/adapter-minecraft-java-26.2/neoforge"
+  minecraft-java/26.3/fabric: "@mc-headless-debug/adapter-minecraft-java-26.3/fabric"
+  minecraft-java/26.3/neoforge: "@mc-headless-debug/adapter-minecraft-java-26.3/neoforge"
 ```
+
+## Persistent sessions
+
+Set `runtime.options.language` (e.g. `en_us` or `zh_cn`) and `runtime.options.guiScale` (`0` for Auto) to control startup settings per client. For different settings, start each client with its own `-c` configuration sharing the same project root. `observe` includes Minecraft's `input` coordinates in window and GUI units. With `--screenshot`, `framebuffer.cursorX` and `cursorY` locate the game cursor in image pixels; the PNG itself is unmodified. These are game input coordinates, not the host OS pointer.
+
+Run these commands from a configured mod project. Docker runs the game on a private virtual display, not on the host desktop. The first launch may need to build the image, download Minecraft and prepare the mod.
+
+Managed clients default to OpenAL Soft's **No Output** device. Mixing and playback continue without changing Minecraft volume sliders. Run `mchd audio inspect --session demo --target alice` to check `loaded`, `noOutput`, `volumes`, `listenerGain` and each sound's event, state, gain and buffer offset. Use Docker for mods with their own audio libraries: the container has no host sound device or desktop audio socket.
+
+If a local Gradle launch is unavoidable, use `mchd silent -- ./gradlew --no-daemon :fabric:runClient`. This redirects OpenAL Soft and SDL for that command and its children, **not** the display or arbitrary native audio APIs. Check the game log for `OpenAL initialized on device No Output`. A bare `runClient` bypasses mchd.
+
+```bash
+mchd session create demo --backend docker
+mchd client start alice --session demo
+mchd client status alice --session demo
+mchd wait menuReady --session demo --target alice
+mchd observe --screenshot --session demo --target alice
+mchd act click --text 'Options...' --session demo --target alice
+mchd observe --screenshot --session demo --target alice
+mchd session stop demo
+mchd view --session demo --target alice
+```
+
+Use the exact visible label from `observe` for the current language. `view` reads the last saved observation, not a live stream. `client restart alice --session demo` restarts only Alice. Start another named client for an independent game directory, not a shared multiplayer world. `session destroy demo` removes session state, including saves.
+
+Pass both `--session` and `--target` to `call` or `scenario run` to reconnect from another process. Omit both for the original foreground `mchd run` workflow. MCP exposes `minecraft_session` for lifecycle operations; `minecraft_call` and `minecraft_input` accept the same `session` and `target` pair.
+
+`client start` returns immediately in `preparing`. `launching` means the installation is prepared, not that the game is ready. `ready` requires an authenticated `runtime.status` response with `gameReady` set; use `wait menuReady` for the title menu. Pass `--timeout-ms` to extend the default 15-minute startup budget. `client status` (MCP: `clientStatus`) and `session list` show `stopping`, `stopped` or `crashed` with the log path and available exit details. Screenshots and logs are kept under `<artifacts>/sessions/<session>/<target>/`.
+
+`.mchd/cache` stores resumable launcher, Fabric client and installer downloads and a prepared installation per version, loader and runtime platform. Set `MCHD_CACHE_DIR` to the same absolute local directory to reuse dependencies across trusted mod projects. Clients use private copies; saves and options never enter the shared template. Removing the cache while all clients are stopped forces new clients to prepare dependencies again. The launcher's own asset requests follow HeadlessMC's retry policy.
+
+To exercise two real clients from a source checkout, build the packages and bridge, then run `node .github/scripts/session-smoke.mjs <bridge-only-config> <unused-session-name>`. This starts both clients, captures their title screens, clicks Options on one, verifies the other stayed on the menu, and checks offline viewing and restart before stopping both.
+
+## Recording game audio
+
+Pass `--audio` at client start or restart, or set `runtime.options.audioCapture: true` in the project. This uses a silent OpenAL loopback device instead of the default discard device. It mixes in real time but saves nothing until requested. It captures Minecraft's final mix (including mod sounds using its context), not microphones, system audio or separate audio engines.
+
+```bash
+mchd client start alice --session demo --audio
+mchd wait menuReady --session demo --target alice
+mchd audio record --session demo --target alice --duration-ms 5000
+```
+
+For event-driven work, use `audio start`, trigger the event, then `audio stop` with the same target. `audio status` reports elapsed time. At the limit (default 60 seconds) capture holds the first samples in memory until `stop`. Stop before closing the game or reloading its sound engine. Recordings follow real time, not virtual ticks. Each clip is at most 60 seconds. Both recording modes return a WAV `path` and peak/RMS levels; nothing is played on the host.
+
+```bash
+mchd audio slice "$wav" --from-ms 500 --to-ms 2500
+mchd audio spectrum "$wav" --from-ms 500 --to-ms 2500
+```
+
+Use the returned WAV path as `$wav`. Both commands work offline and write beside the input. Intervals are in integer milliseconds, start inclusive and end exclusive. `spectrum` returns a PNG path, dominant frequency and axis metadata. Time increases rightward, frequency upward (0–24 kHz), brighter pixels indicate higher levels. Stereo channels contribute by power, not by summing the waveform.
+
+MCP: set `audioCapture: true` on `minecraft_session` `startClient`. Call `minecraft_audio` with `session`, `target`, `request: {action: "record", durationMs: 3000}` and `inline: true` to receive `audio/wav` in an audio-capable client. For saved files use `request: {action: "slice", file, fromMs, toMs}` or `spectrum`. Inline WAVs are limited to 10 seconds; longer captures return a path for slicing. `spectrum` supports inline PNG for vision-only models.
+
+## Interacting with a client
+
+`observe --screenshot` samples the UI, input, lifecycle and framebuffer on the same frame. Use `act hover` or `act click` with exactly one selector: `--ref <ref>`, `--text <label>`, `--slot <index>` or `--x <x> --y <y>` in GUI units. References belong to one client and screen. Observe again after a screen change or `act scale 2`. Use `act use-block <x> <y> <z>` within reach, and `act chat <message>` for ordinary player chat.
+
+## Dedicated multiplayer
+
+Use a matching local, runnable server JAR in a **disposable test session**. Servers use offline identities, a creative flat world, and loopback (native Linux) or a session Docker network without published game ports. Do not expose them publicly. First launch requires the user to read and accept the [Minecraft EULA](https://www.minecraft.net/eula) before passing `--accept-eula`. Subsequent starts reuse the saved acceptance. For a compatible modded launcher, add `--mods <server-mod.jar> ...` separately from client mods.
+
+```bash
+mchd session create coop --backend docker
+mchd server start server --session coop --jar ./server.jar --accept-eula
+mchd wait ready --session coop --target server
+mchd client start alice --session coop --connect server
+mchd client start bob --session coop --connect server
+mchd scenario run examples/scenarios/multiplayer.yaml --session coop
+mchd server command server list --session coop
+mchd observe --screenshot --session coop --target bob
+mchd client restart bob --session coop
+mchd wait worldReady --session coop --target bob
+mchd session stop coop
+```
+
+Use `--username` when the target is not a valid offline player name. Once both players have opened the same container, `mchd compare alice bob --session coop` reports mismatched shared slot indices, item IDs and counts, excluding personal inventories. It does not compare item components or establish that two screens belong to the same block.
+
+In YAML, `target` overrides the CLI default, `parallel` dispatches concurrent calls, `barrier` waits for each target's condition, and `assert: {path: length, equals: 2}` checks a call's result. Concurrent dispatch does not guarantee same-tick execution. The optional `.github/scripts/multiplayer-smoke.mjs <config> <session>` requires a running test server named `server` and modifies its world.
+
+MCP tools `minecraft_observe`, `minecraft_act`, `minecraft_compare`, `minecraft_wait` and `minecraft_scenario` use these same operations. `minecraft_session` can restart an EULA-approved server with `startServer`; `minecraft_call` with `server.command` sends one Minecraft console command.
+
+## Execution control
+
+With `--session` and no target, control every ready instance in that session. Add `--target alice` to select one instance. Omit both for a foreground client. Inspect `clocks` before and after a step.
+
+```bash
+mchd pause --session coop
+mchd step --session coop --ticks 1
+mchd step --session coop --frames 1
+mchd observe --session coop --target alice --screenshot
+mchd clocks --session coop
+mchd resume --session coop
+```
+
+`--scope client` selects client ticks, `--scope server` selects dedicated or integrated simulation, and `--scope frames` selects rendering. `--ticks N` advances paused client and server ticks by default, without advancing paused frames. `--frames N` advances only paused renderers. A group step waits for all participants after each increment. It does not align absolute clocks or guarantee packet delivery order. If any participant fails, inspect `clocks` before continuing: completed steps cannot be undone.
+
+Set a one-shot client breakpoint with `mchd break when 'health < 10' --session coop --target alice`. Numeric fields `health`, `tick` and `frame` accept `<`, `<=`, `==`, `>=` and `>`. `screen`, `phase`, `menuReady` and `worldReady` accept equality. Use the actual screen class from `observe`. `break wait` waits for a hit; `break clear` disarms it without resuming. A hit pauses that client's ticks and frames; a group step ends at the current round. Freely running peers do not pause automatically. `--timeout-ms` is a wall-clock budget, not game time.
+
+`mchd timeline --session coop --limit 50` reads recent managed RPCs, observations, failures and state changes after shutdown. Add `--target` to filter. Records are bounded summaries, not a replay or a complete log of every tick. Treat artifacts as private: commands, chat and file paths may appear. MCP exposes the same operations through `minecraft_control` and `minecraft_timeline`.
+
+## Virtual animation time
+
+`clock` controls Minecraft `Util.getNanos()` and the `getMillis()` derived from it during client ticks, render extraction and drawing, and bridge input. It does **not** replace `System.nanoTime()`, OS time, the outer game loop, worker threads or server simulation. Tick counters, partial ticks and other sources of animation can still move. Use execution control separately to freeze simulation. `resume` returns to the real source, not a replay of elapsed wall time. Use disposable worlds when testing code that mixes clocks.
+
+```bash
+mchd clock freeze --session demo --target alice
+mchd clock break --at-ms 200 --session demo --target alice
+mchd clock advance --ms 400 --session demo --target alice
+mchd clock wait --session demo --target alice
+mchd clock resume --session demo --target alice
+```
+
+The first `freeze` or `rate --rate 0.5` starts an elapsed-time epoch. Changing speed (0 < rate ≤ 16) or freezing again preserves elapsed time. `advance` requires a frozen clock and moves by 1–600000 ms. A one-shot breakpoint clamps the clock at a future `--at-ms` even if a step overshoots. `wait` returns after rendering the target frame, using a wall-clock timeout. `status` reports elapsed and last rendered time; `clear` cancels a breakpoint without unfreezing. Keep rendering enabled. MCP: `minecraft_clock` with `request: {action: 'advance', ms: 50}`.
+
+For a JVM stop, enable `debug: true` and arm `mchd debug method --class-name dev.mchd.bridge.VirtualClock --method breakpoint --session demo --target alice` **before** advancing. Inspect `debug status`, `stack` and `locals` at the completed frame. The JVM stop also suspends the bridge: clear the JDI breakpoint by ID and `debug resume` before `clock wait` or other game RPCs. The virtual clock remains frozen until explicitly advanced or resumed.
+
+### Timestamped captures
+
+```bash
+mchd animation capture --session demo --target alice \
+  --samples '[{"atMs":0,"key":290},{"atMs":100},{"atMs":200},{"atMs":300},{"atMs":400,"key":290},{"atMs":500},{"atMs":600},{"atMs":700},{"atMs":800}]'
+mchd animation analyze path/to/frames.json \
+  --curve '{"axis":"vertical","search":{"min":0,"max":48},"easing":{"showMs":400,"hideMs":400,"hiddenShift":48}}'
+mchd animation diff fabric/frames.json neoforge/frames.json \
+  --options '{"region":{"x":244,"y":436,"width":364,"height":44},"threshold":0.03,"maxDiffRatio":0.01}'
+```
+
+Start with a visible HUD, no open screen, client ticks and rendering running, execution breakpoints cleared and the manual clock released. Use 2–65 strictly increasing integer `atMs` values starting at zero, up to 600000. Each optional GLFW key is tapped **after** its sample, never on the last sample. The clock stays at that instant until the next client tick consumes queued key bindings. The bridge advances time between consecutive frames, checks renderer timestamps, then releases it. An interrupted sequence can leave the HUD toggled. `frames.json` stores actual timestamps, keys, ticks, frames, adapter and PNG paths. `diff` requires matching time and key schedules, not matching frame counters. It compares framebuffer pixels and saves per-time differences. Match the camera, lighting, game state, resolution and GUI scale across runs.
+
+For regression suites use `animation: {samples: [...], curve: {...}}` as a step. `curve` is optional and also accepted by `capture`. Use a static background. `region` defaults to the detected hotbar; all distances are signed framebuffer pixels, positive right/down. `search` bounds displacement. `easing` predicts cosine visibility and displacement, reversing continuously at subsequent key taps. To check a custom curve or rebound, replace it with `expected: [{atMs: 0, opacity: 1, shift: 0}, {atMs: 100, shift: 12}, {atMs: 200, shift: -2}]`. Supply a clean `background` PNG (project-relative in suites), a zero-based `referenceSample` showing only the background, or include a zero-opacity expectation. Measurements estimate effective opacity from pixels, not shader variables. Inspect `opacityTolerance`, `shiftTolerance`, the report and frame strip; fully hidden objects cannot provide a displacement measurement.
+
+Set `durationMs: 400` on a `temporal` or `hud` transition step or in a behavior experiment to sample each direction evenly over 400 virtual milliseconds; omit it for ordinary adjacent-frame capture. MCP `minecraft_animation` takes `request` with `action: capture` and `samples`, `action: analyze` with `manifest` and `curve`, or `action: diff` with `first`, `second` and optional `options`.
+
+## Checkpoints and replay
+
+Use a disposable session. Checkpoints interrupt running instances to flush world data. They restore files, not JVM memory, open screens, pending packets, mod threads or wall time. Keep the source JARs available. Check that each target has returned to the expected screen or world before replaying.
+
+```bash
+mchd snapshot create before-open --session coop
+mchd snapshot list --session coop
+mchd record start --session coop
+mchd act chat 'Ready' --session coop --target alice
+mchd record stop --session coop
+mchd scenario export --session coop --output reproduce.yaml
+mchd snapshot restore before-open --session coop
+mchd wait worldReady --session coop --target alice
+mchd replay --session coop
+```
+
+Replay runs actions again, including recorded server mutations. Inspect exported YAML before sharing it or running it against another world. Add assertions to make the reproduction a regression test. MCP exposes `minecraft_snapshot` and `minecraft_recording`.
+
+### Reconstruct a failing assertion
+
+```bash
+mchd investigate run actions.yaml --setup world.yaml --budget 4
+mchd investigate locate path/to/original/trace.json
+mchd investigate recover path/to/before-2.json --branch inspect
+mchd session stop inspect
+```
+
+`run` takes a trusted, sequential scenario for one local client. Use a fixed adapter and prebuilt JARs. `--setup` is optional: supply a scenario that creates one world, or omit it to start from the title screen. A setup should establish persistent state, not open a screen or hold a key. The runner creates a private session, stops it cleanly, saves `before-test`, and reopens its world on isolated branches. It never replaces an existing developer world. Allow disk space for the stopped source, snapshot and branch. Keep the source session and experiment directory while using recovery.
+
+Example `actions.yaml` for a survival world initially on slot zero. The final assertion intentionally fails after pressing 3:
+
+```yaml
+schemaVersion: 1
+name: Slot change
+steps:
+  - call: clock.freeze
+  - call: input.dispatch
+    with:
+      events:
+        - {type: key, key: 51, action: press}
+        - {type: key, key: 51, action: release, delayTicks: 2}
+  - call: player.get
+    assert: {path: selectedSlot, equals: 0}
+```
+
+The final probe must assert one field: `player.get` (`selectedSlot`, `health`) or `runtime.lifecycle` (`phase`, `screen`, `overlay`, `gameReady`, `worldReady`, `worldLoaded`, `menuReady`, `inWorld`). Earlier assertions are prerequisites. A recording exported with `scenario export` can supply the actions; append a final probe and set `--target` to the recorded name. Use stable widget text or slot selectors and explicit waits. Choose `clock.freeze` / `clock.advance` or `clock.capture`, not a wall-driven `clock.rate`. Do not include credentials.
+
+- `artifacts/investigations/run-*/report.json` links the trace, trials, physical snapshot and logical checkpoints. Each `before-N.json` marks the input prefix **before** a mutation. `recover` launches a new branch and reconstructs that prefix, verifies it and leaves the client running for inspection. A mismatched recovery also stays open and returns a nonzero status. This is reconstruction, not JVM memory rollback.
+- `locate` reads a trace offline. `firstMismatch` includes transient departures, `finalMismatch` starts the last uninterrupted failing interval, and `lastMatching` is the last matching observation. Step 0 is the initial state. `tick` and `frame` identify completed boundaries; `probe` identifies a step observation, not a claim about an unobserved frame. More than 4096 state changes between drains aborts the trace.
+- The two runs must agree on installed JAR hashes, ordered state changes, per-step probes, virtual clock state, and decoded pixels at every `clock.capture` sample. Raw startup Tick/frame numbers may differ. A mismatch reports `diverged`, never a confirmed reproduction. Both `reproduced` and `diverged` exit nonzero. Matching observations do not establish identical JVM state or causation.
+- `--budget` defaults to 0. A positive budget permits up to 64 extra deletion trials, including a no-action control. Only the same observed assertion value counts; unrelated errors are inconclusive. A separate fresh launch checks `reproduce.yaml` with setup included and no checkpoint dependency. Check `standalone.confirmed` before sharing. `minimal` means each remaining single deletion passed, not global optimality. The unit of reduction is a scenario call, not an individual event inside it.
+
+For manual experiments, `mchd snapshot fork before-test alternative --session source` starts the checkpoint topology with new endpoints and private game directories. Use `mchd call world.open '{"name":"trace-world"}' --session alternative --target alice` at the title screen, then wait for `worldReady` and `noScreen`. Use the saved **folder name**, not a display label or path. Stop or destroy the new session when done. MCP: `minecraft_snapshot` with `action: fork`, `session`, `name`, `branch`; `minecraft_investigate` with `config` and `request: {action: run, file: actions.yaml, setup: world.yaml, budget: 4}` or `locate` / `recover`.
+
+## Shared investigation service
+
+Run `mchd serve --jvms 2 --containers 2 --memory-mi-b 8192` in a supervised terminal. Clients under the same Unix user share `~/.mchd/service` (override with `MCHD_SERVICE_DIR`, private mode 0700). No TCP listener. Use trusted agents and absolute paths inside shared project configs. MCP `minecraft_service` accepts the same JSON under `request`.
+
+```bash
+mchd service '{"action":"submit","agent":"build","file":"inquiry.yaml","memoryMiB":4096}'
+mchd service '{"action":"status"}'
+mchd service '{"action":"events","after":0,"waitMs":20000}'
+mchd service '{"action":"history","query":"selectedSlot"}'
+```
+
+Use the last event `seq` as the next `after`. Query status with optional `job` ID for the result path. History searches recent matches by file, outcome, hypotheses and source locations. SIGINT drains active work; queued jobs persist. Interrupted jobs are marked, not silently replayed. Keep submitted inputs stable. Each parallel game slot conservatively reserves one JVM, one container and the declared MiB. These are shared admission limits, not OS enforcement.
+
+For live clients use `{"action":"acquire","agent":"build","config":"project.yaml","session":"demo","target":"alice","ttl":900}`. Keep the returned `token` private. Set `MCHD_LEASE` in the controlling CLI or MCP process for managed mutations, JDI, lifecycle calls, renewal and release. `handoff` takes `to`, `note` and optional `evidence`; give the new token to the recipient. Both renewal and handoff invalidate the old token. Reads and manual human takeover remain available. These checks coordinate trusted local agents, not hostile processes with filesystem access. Expiry does not stop games. Unleased games are outside the budget.
+
+`health` takes `config`, `session`, `target` and samples heap, FPS, CPU, resident/container memory and filesystem usage. Missing process metrics are null. `collect` takes `config`, `session`, optional `olderThanMs` (default one day) and `apply` (default false). Only stopped sessions qualify. Installation copies are reproducible; identical artifact PNGs can share storage where filesystem cloning is supported. Byte estimates are logical, not measured disk savings. Worlds and reports are retained.
+
+Set `recover: true` on `submit` for one automatic retry of a scenario-only inquiry after a checkpoint is recorded. A broker restart or transient bridge failure restarts the trace/verification phase from that report, not an arbitrary mid-input position. Keep all referenced inputs stable. The inquiry file fingerprint must match; jobs without a checkpoint remain interrupted on broker loss. Broker-created workers stop on parent loss, not independently launched sessions. Queue admission is FIFO.
+
+## Automated investigation
+
+Preview `mchd inquire inquiry.yaml` before executing `mchd inquire inquiry.yaml --run`. MCP: `minecraft_inquire` with `file` and optional `run: true`. Use only trusted inputs. Paths are relative to the inquiry file.
+
+```yaml
+schemaVersion: 1
+config: project.yaml
+scenario: actions.yaml
+setup: create-world.yaml
+reduce: 2
+budget: {launches: 9, parallel: 1, events: 200, timeoutMs: 1800000}
+fix: {replace: mod.jar, candidate: fixed/mod.jar, guards: checks.yaml}
+```
+
+Select evidence by supplying at least one of `session`, `experiment` (HUD experiment file) or `scenario`. A session enables log diagnosis (`target` defaults to alice); an unready client stops live investigation. Add `compare: {kind: players, targets: [alice, bob]}` to recheck multiplayer discrepancies. Visual controls isolate combination failures. A scenario triggers independent replay, optional call reduction, then write tracing or paired fix verification only after reproduction. `from` replaces setup and replay with a retained checkpoint report. `source` lists optional source roots.
+
+The default budget allows six launch attempts, one concurrent game, 200 drained JDI events and 30 minutes. Limits apply per inquiry. Time is checked between launches, actions and strategies; in-flight calls and safe shutdown can overrun. Event batches exceeding the allowance stop analysis, not the JVM at the exact event. Reports under `artifacts/inquiries` distinguish observed evidence, writer locations and hypotheses. A nonzero exit requires review.
+
+## Field writes and fix verification
+
+Use `mchd debug watch --class-name net.minecraft.world.entity.player.Inventory --field selected --session demo --target alice` on a JDI-enabled client to suspend at a write. `debug status` separates the writer (`hit`) from the declaring class, field, old and proposed values and instance ID (`write`). The event occurs before assignment. Use `debug stack`, `debug clear` and `debug resume` as for breakpoints. Static fields have no instance ID. A class not yet loaded stays pending until class preparation. Tiny v2 field mappings use the declaring owner.
+
+Add `--trace` to a watch, line or method request to collect hits without an interactive stop. `debug drain` reads and clears the ordered buffer. Automatic traces redact string values and capture up to 24 stack frames per hit. Check `overflow`: an incomplete capture or a full 200-event buffer can leave gaps. Draining re-enables collection. Manual stops are independent. Tracing briefly suspends the JVM and can affect timings.
+
+```bash
+mchd cause plan actions.yaml --source ../Mod
+mchd cause trace actions.yaml --setup world.yaml --source ../Mod
+mchd cause verify actions.yaml --from path/to/report.json --source ../Mod \
+  --replace mod.jar --candidate ../Mod/build/libs/fixed.jar --guards checks.yaml
+```
+
+Use the same sequential scenario format and final state probe as `investigate`. `plan` reads production Java/Kotlin sources without starting a game. It selects field watches and mutation methods from the final assertion and inputs; not all state has a single backing field. `trace` and `verify` need a trusted, local client and explicit prebuilt `runtime.options.mods`. `trace` also supports `bridgeOnly`. `--setup` creates the checkpoint world; alternatively, `--from` reuses a retained `investigate` or `cause` report with the same target, config, snapshot and original JARs. Without either, branches start at the menu. Only the disposable branches enable JDI automatically. Keep rendering enabled for screenshots.
+
+`verify` launches two independent copies of one checkpoint, first with the original artifacts, then with exactly one JAR replaced. `--replace` is its original basename. Candidate and source paths are relative to the command's working directory; configured mods are relative to the project. Installed JAR hashes must match the planned files and bridge. `--guards` is a scenario of additional read-only calls with asserted paths, run at the end of both branches. Choose properties that must not change, such as `player.get` → `health` or `runtime.lifecycle` → `worldReady`.
+
+Results are under `artifacts/causes/run-*`. `plan.json` lists selected probes and artifact hashes. Each branch's `events.json` associates input windows with JVM events, state boundaries and subsequent screenshots. Compare the writer location with the stack: `direct-handler` identifies a unique matching handler in the supplied sources, not proof it caused the bug. `possible-method-overlap` is only a lead. Events between input windows remain unattributed. A screenshot is a later observation, not necessarily the frame of the write. Keep artifacts private; they include inputs and world data.
+
+Only `verified` exits successfully for `verify`: the original failed, the replacement passed, and the evidence and supplied guards were sufficient. `regressed` flags collateral state changes or newly failed guards. `still-failing` and `not-reproduced` distinguish a failed fix from a passing original. Missing guards, lost writes, unbound probes or changed timed pixels require review; incompatible starting conditions, failed baseline guards and infrastructure failures are inconclusive. Verdicts cover the tested inputs and observed state only. MCP: `minecraft_cause` with `config` and `request: {action: plan|trace|verify, file, ...}`; `minecraft_debug` supports `watch`, `trace: true` and `drain`.
+
+## Assisted mod debugging
+
+```bash
+mchd assist inspect --stack crash.txt
+mchd assist plan --changed src/main/java/demo/mixin/HudMixin.java
+mchd assist verify --feature hud
+mchd assist verify --feature hud --before path/to/previous/report.json
+```
+
+`inspect` reads Fabric and NeoForge metadata, configured JARs and Java/Kotlin source trees. With `--session demo --target alice` it includes the current diagnosis and, for a stopped JDI thread, its stack. `--stack` accepts a Java trace or crash file up to 4 MiB. `--changed` overrides Git change detection. Locations are heuristic: a mixin source line identifies the injection declaration, not necessarily an executable game line. Use the suggested runtime method breakpoint when available.
+
+`plan` writes `probe.yaml`, `suite.yaml` and `inspection.json` to a new directory under project artifacts without running the game. `verify` generates and executes the suite. Both accept `--feature auto` (default) or an explicit probe. Automatic selection prioritizes matched changed code; inspect the selected feature before using a live session. The probes do not infer arbitrary business rules.
+
+| Feature | Probe and prerequisites |
+| --- | --- |
+| `hud` | Check F1 hide and restore transitions in a seeded survival world. For a live client start in-world, no screen, HUD visible and rendering enabled. |
+| `vertical-hotbar` | Start with a horizontal bar, click its center in the pause menu and check for a vertical bar with a visible heart after unpausing. |
+| `inventory` | Open inventory, verify a slot and close it. |
+| `world` | Query integrated world state; assert seed on a disposable launch. |
+| `network` | Wait for two connected clients, then compare player rosters. Requires `--session`, `--target` and `--peer` (defaults `alice` and `bob`). |
+| `config` | Click the exact `--label` on the current screen, assert the click was handled and save the resulting screen tree. |
+
+The HUD probe captures two ordered bursts and writes `temporal.png` (first toggle above the second) and `temporal.json`. It checks for visual change, a non-endpoint frame in each direction, frame continuity, reversal and restoration. Progress is estimated by projecting changed RGB pixels between the initial and toggled references, not by reading mod state. Camera movement, overlays and slow rendering can invalidate a sample. Review the strip before attributing a failure. A vanilla instant toggle is **not** expected to pass a fade check.
+
+Use `--temporal '{"frames":16,"key":290}'` or add a `temporal` step to a regression suite. Optional `region: {x, y, width, height}` uses framebuffer pixels; default is the lower center. `noiseThreshold`, `minChangeDistance`, `minChangedRatio`, `intermediateThreshold`, `monotonicTolerance` and `returnThreshold` are normalized values. A failed or interrupted input sequence can leave the game toggled; observe before retrying.
+
+`mchd assist diff --before old/report.json --after new/report.json` writes `comparison.json` beside the new report. Use reports produced with the same probe, runtime and starting state. Mismatched scenario fingerprints, target names, adapters, rendering settings and baseline updates are rejected. The comparison includes outcome transitions, staged JAR hash changes and numeric deltas. It cannot prove causality, equivalent live worlds or the contents of in-memory patches. Prefer disposable cases for comparisons.
+
+### Incremental refresh
+
+```bash
+mchd assist refresh --session demo --target alice --build
+mchd assist refresh --session demo --target alice --build --restart
+```
+
+Use only trusted projects. `--build` runs the configured `runtime.options.buildCommand` argument array or the Gradle wrapper's `build` without `clean`. A build failure leaves the client running. With `debug: true` and explicit `mods`, `refresh` compares the rebuilt JARs against the current process and uses JDI HotSwap for already-loaded, unambiguous method-body changes. Clear breakpoints and resume first. Existing active stack frames keep their old method bodies. HotSwap does not re-run initializers, reload resources or reapply Mixins. Use an explicit `--restart` for structural, loader or resource changes. Restart interrupts the game and does not reopen a singleplayer world. MCP exposes the same actions via `minecraft_assist`.
+
+## Inspect a live crosshair HUD
+
+In a disposable survival world with commands enabled, stand on solid ground facing a reachable test block. Use `mchd observe --screenshot --session demo --target alice` to read the current crosshair target, coordinates and held item without changing the scene. Then capture several styles in the same JVM:
+
+```bash
+mchd focus --session demo --target alice --at 0,102,0 --block cobblestone \
+  --item stone_pickaxe --size 1280x720 --scale 2 --ticks 28 --cycle K --shots 3 --sneak
+mchd focus --session demo --target alice --item diamond_pickaxe
+```
+
+`--at` aims from the player's eyes without moving closer. `--block` replaces the world block, `--item` overwrites the selected stack, and key taps can change mod settings. These changes persist; do not use them on a valuable world. The first image shows the current style, then one tap occurs between captures. The report links full frames and a centered PNG strip. `breakSeconds` estimates mining time from the game's destroy progress, not the label rendered by a mod. Check the pixels separately. Use `wait ticks 28` or `wait frames 2` on running clients; `step` is for paused clocks. MCP: `minecraft_focus` uses arrays for `at` and `size`.
+
+## HUD behavior experiments
+
+```bash
+mchd behavior locate screenshot.png
+mchd behavior plan experiment.yaml
+mchd behavior run experiment.yaml
+```
+
+`locate` estimates the hotbar's position and orientation and the visible red heart icons in a framebuffer PNG. Coordinates are pixels from the top left, not GUI coordinates. Missing detections are not proof an element is hidden. This targets the stock nine-slot bar and normal survival hearts, not arbitrary resource packs, absorption or poison indicators.
+
+```yaml
+schemaVersion: 1
+config: client.yaml
+capacity: 1
+budget: 8
+mods:
+  - name: layout
+    jar: jars/layout.jar
+    source: ../Layout
+  - name: fade
+    jar: jars/fade.jar
+    source: ../Fade
+```
+
+Paths above are relative to the experiment file. Use a trusted local client config with the required version, loader and display settings. Put only shared libraries (such as Fabric API and Cloth Config) in its `runtime.options.mods`, relative to the project root. Each subject is one prebuilt JAR. Experiments disable builds and use fresh seeded survival clients. Keep the input files unchanged during a run.
+
+`plan` reads Java/Kotlin source and Mixin injection sites, then writes reviewable Lab jobs, client configs, scenario, suites and `plan.json` under the project's `artifacts/behavior`. It does not launch Minecraft. A linked quarter-turn hotbar transform suggests `vertical-hotbar`; a HUD toggle linked to timed opacity changes suggests `hud-fade`. These are heuristics, not general program analysis. Override a subject with `checks: [vertical-hotbar]`, `checks: [hud-fade]`, both, or `checks: []` for a companion. Without source, specify checks explicitly. At least one check must be active.
+
+`run` executes a bridge-only control, a shared-library control when applicable, each subject separately with the libraries, then all subjects together. Each disposable world uses a fixed floor and camera and expects a full row of ten hearts. The layout probe starts horizontal, opens the pause screen, clicks the detected hotbar center and checks the resulting orientation after returning to gameplay. This targets mods with a pause-menu toggle at that location. The fade probe checks F1 hide and restore at the detected bar, expecting intermediate frames only for variants containing a fade subject. A sample must be more than 5% of the reference change away from both observed endpoints. Slow rendering can miss an intermediate frame. Start with capacity 1 for timing-sensitive checks.
+
+`behavior.json` links each observation to its report, screenshots and measurements. If all controls pass but the combination fails a HUD assertion or a named Mixin check, the runner removes subjects and looks for the same failure. `budget` caps extra launches including a fresh confirmation. `minimal: true` means removing any single remaining subject passed, not that no smaller set exists. A different error, missing dependency or timeout is not a match. Inspect `outcome`, `confirmation`, source locations and shared injection methods before assigning blame. Overlapping injections alone are not a conflict. MCP: `minecraft_behavior` with `action` and `file`.
+
+For one project, `mchd assist verify --feature vertical-hotbar` checks the pause switch. A regression suite can use `- hud: {orientation: vertical, toggle: true, minHearts: 1, transition: fade}` after entering a world. Omit `transition` for layout only, or use `instant` to test the control. `minHearts` counts visible icons, not health points. A live session is not reset after these actions.
+
+## Multi-project lab
+
+Use a trusted `lab.yaml` to schedule separate mod projects together. Each job owns a disposable `alice` client. It never runs against a developer's existing world. A suite must be single-client and have no matrix; split versions into jobs. For prepared multiplayer sessions use `regress --session` instead.
+
+```yaml
+schemaVersion: 1
+capacity: 3
+jobs:
+  - name: widgets
+    config: ../Faded-Widgets/mchd.config.yaml
+    feature: hud
+    slots: 2
+  - name: vertical
+    config: ../Verticality/mchd.config.yaml
+    suite: tests/vertical.yaml
+    inputs: [common/src, fabric/src]
+```
+
+```bash
+mchd lab warm lab.yaml
+mchd lab status lab.yaml
+mchd lab run lab.yaml
+mchd lab run lab.yaml --failed
+mchd lab watch lab.yaml --interval-ms 5000
+mchd lab stop lab.yaml
+```
+
+- `capacity` and job `slots` default to 1. These are admission weights, not OS limits. Jobs with the same `group` run serially; automatic builds default to grouping by project root. Capacity includes idle warm clients. A second mutating command on the same manifest fails while a batch is running. `status` remains available. Different manifests and manually started clients have independent budgets.
+- Use `--jobs widgets vertical` to select jobs. `warm` requires the selection to fit together. Use explicit prebuilt `mods` or `bridgeOnly: true` with `build: false`. Run only trusted projects: cold runs may invoke builds. Share `MCHD_CACHE_DIR` across projects to reuse installations.
+- `warm` keeps clients running at the menu. A subsequent `run` checks the configuration, JAR contents, client identity and readiness before using each client once. Changed or dead instances are replaced. A nonempty batch releases unused lab clients, including jobs removed from the manifest. `stop` releases idle clients without deleting evidence. Keep the manifest at the same path until cleanup. Do not use the pool for manual play or editing JVM state.
+- Choose `suite` or `feature` (`hud`, `vertical-hotbar`, `inventory`, `world`, or `config` with `label`). `hud` accepts `temporal` options. Config, suite and optional `baseline` report paths are relative to the manifest; scenario paths are relative to the suite. `inputs` lists files or directories relative to the project. Use narrow source paths, not generated logs or artifacts.
+- `run --changed` checks file metadata for the project config, explicit JARs, tests, visual references, pinned report and extra inputs. With automatic mod discovery, supply `inputs`. Watching a source file does not rebuild an explicit JAR. `watch` runs this check repeatedly, emits one JSON line per nonempty batch and drains the current batch on Ctrl-C. An unchanged failure stays failed until rerun; `--failed` retries just previous failures. Plain `run` always executes the selection.
+- Results stay in manifest order. Each batch links to project regression reports, JUnit files via their report directories, and comparisons against the latest compatible result for that job or its pinned `baseline: path/to/report.json`. A changed scenario, assertion, visual reference or runtime starts separate history. Changing mod bytes does not reset history. Lab state and summaries live under `.mchd/labs` beside the manifest. `status` shows live sessions, recent errors and evidence paths. MCP `minecraft_lab` accepts `action` (`warm`, `run`, `status`, `stop`), `file`, optional `jobs`, and `changed` or `failed` for `run`; use the CLI for continuous watching.
+
+## Regression suites
+
+`mchd regress suite.yaml` starts a disposable client at the main menu. Use `--session coop --target alice` instead to run against prepared instances. Existing sessions are **not** rolled back. Only run trusted suites: scenarios can change a world or stop a client. `examples/regression/bridge.yaml` runs the bridge smoke scenario and exits Minecraft.
+
+```yaml
+schemaVersion: 1
+name: Inventory rendering
+matrix:
+  - {name: fabric-121, config: fabric-121.yaml}
+  - {name: neo-262, config: neo-262.yaml}
+steps:
+  - scenario: open-inventory.yaml
+  - visual:
+      baseline: 'baselines/{case}/inventory.png'
+      threshold: 0.05
+      maxDiffRatio: 0.001
+      masks: [{x: 0, y: 0, width: 100, height: 20}]
+```
+
+Matrix configs and scenario files are relative to the suite. Each config selects its own version, loader, Java runtime and mods. Cases run sequentially in separate sessions and continue after a failure. Omit `matrix` for the project selected by `-c`. A matrix cannot reuse `--session`.
+
+Use `--update-baselines` only to approve new reference images. Baselines are PNGs relative to each project; matrix updates require `{case}`. Both tolerances default to zero. `threshold` controls per-pixel color sensitivity, `maxDiffRatio` is the allowed fraction of all pixels, and masks ignore rectangles in framebuffer pixels. Dimensions must match. Freeze frames or mask dynamic regions before comparing.
+
+For multiplayer, start the server and clients first. `mchd regress examples/regression/multiplayer.yaml --session coop` expects Alice and Bob (`alice`, `bob`) looking at the same chest. A `compare` step takes distinct `targets` and a `kind`: `container` (visible shared slots), `inventory` (personal item IDs, counts and selected slot), `players` (roster, UUID and game mode, not latency), `player` (supply `fields: [health, selectedSlot]` or position/rotation fields), or `entities` (client-visible UUIDs, types, positions and dropped item stacks). For entities set `type`, `tolerance` in blocks and `minCount` (default 1). Use nearby observers. `timeoutMs` retries unequal samples, not RPC failures; sampling is concurrent, not atomic.
+
+`mchd network apply --session coop --target bob --delay-ms 80 --jitter-ms 10 --loss-percent 0.5` affects **all outgoing eth0 traffic** of that Docker client, including bridge replies. Requires Linux netem and the `nicolaka/netshoot:v0.13` helper with `NET_ADMIN` in that container's network namespace. Use `network reset` to remove shaping. Suites reset applied conditions on exit. `network disconnect` stops the client; `network reconnect` starts it again with its saved identity and waits for world readiness. This is not an in-process socket reconnect.
+
+Each run writes `report.json`, `junit.xml`, `reproduce.yaml` and referenced scenarios under `artifacts/regression/run-*` (project artifacts for `-c`, working directory artifacts for a matrix without `-c`). A failed case returns exit code 1 and attempts to preserve runtime logs, timeline, observations and screenshots before cleanup. Visual steps save `actual.png` and `diff.png`. Rerun the archived suite with the original config and equivalent starting state. Inspect logs, screenshots and YAML for private data before publishing. MCP: `minecraft_regress`, `minecraft_network`, `minecraft_consistency`.
+
+For offline network tests set `runtime.options.netemImage` before starting clients to a trusted local image containing `tc` and netem support. The helper executes `tc` directly.
+
+Disposable regression cases and `warmup` check the runtime exit code after shutdown. The bridge closing is not proof that the world was flushed. Snapshot operations reject unclean exits. For an existing session the caller owns shutdown: inspect the records returned by `session stop`.
+
+## Local viewer
+
+Run `mchd viewer --session coop` and open the complete printed URL. The viewer binds only to loopback; the URL grants control of that session. Do not share it. Stop the viewer with Ctrl-C; the game workers are independent.
+
+Live frames are sampled, not video. Recent images are held in a bounded in-memory history; the event timeline remains on disk. Inspect a paused frame before interacting with it. After manual control ends, run `mchd observe --session coop --target alice` for the affected client before resuming automated input. A passive viewer frame does not count as that observation. Creating or restoring checkpoints interrupts live games, and replay repeats mutations.
+
+## JVM source debugger
+
+Set `runtime.options.debug: true` before starting a managed client or dedicated server. Use a trusted local machine: JDWP grants full process access and has no authentication. It listens on loopback only. Docker uses `docker exec` with Bash and `cat`, not a published debug port. The host needs a full JDK 21+ with `jdk.jdi`. Native, actions and Docker-backed sessions are supported, not WSL. Attach happens at game readiness, not during bootstrap.
+
+```bash
+jdi() { mchd debug "$@" --session demo --target alice; }
+jdi method --class-name dev.mchd.bridge.BridgeRuntime --method pump
+jdi status
+jdi threads
+jdi stack
+jdi locals --frame 0
+jdi fields                  # this, or --object ID from locals or fields
+jdi clear                   # or --id ID to remove one breakpoint
+jdi over                    # also into, out; inspect status after each step
+jdi resume
+```
+
+Use `line --class-name com.example.Menu --line 42` or `exception --class-name java.lang.IllegalStateException` for source or exception stops. Method breakpoints cover all executable overloads. Exception stops include caught and uncaught throws; omitting the class matches every exception. Compile with `-g` for local names and line tables. `--thread ID` selects another suspended thread. Object handles are local to a stop. Inspection does not invoke getters or evaluate Java expressions.
+
+The Viewer JVM tab and MCP `minecraft_debug` use the same controller (`request: {action: 'method', className: 'dev.mchd.bridge.BridgeRuntime', method: 'pump'}`). A hit suspends **all JVM threads**, including the game bridge. Use `debug resume`, not tick `resume`; clear recurring breakpoints first. Avoid long pauses on connected games: peers and watchdogs can time out. `timeline` includes `debug.stop` with client clocks when available, not local variable dumps.
+
+By default use runtime class and method names. Optionally set `runtime.options.debugMappings` to a project-relative Tiny v2 file containing `named` and `debugNamespace` (default `intermediary`) columns. `debugSources` lists Java source roots relative to the project, defaulting to `src/main/java` and `src/client/java`. Mapped stops include the runtime identifiers and a local source path when available.
 
 ## Agent installation
 
@@ -117,6 +588,8 @@ pnpm add -D @mc-headless-debug/adapter-minecraft-java-1.21.1
 pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.1.2
 # or
 pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.2
+# or
+pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.3
 ```
 
 ## Security

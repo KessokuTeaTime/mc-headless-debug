@@ -375,6 +375,13 @@ final class BridgeServer implements AutoCloseable {
 
 	@Override
 	public void close() {
+		// A concurrent supervisor can see connection refusal as soon as the
+		// socket closes. Publish the save-in-progress marker before that point.
+		try {
+			Files.writeString(this.tokenFile.resolveSibling("stopped"), "runtime.stop\n");
+		} catch (IOException exception) {
+			LOGGER.warn("Could not mark bridge shutdown", exception);
+		}
 		try {
 			this.socket.close();
 		} catch (IOException exception) {
@@ -382,14 +389,6 @@ final class BridgeServer implements AutoCloseable {
 		}
 		this.clients.shutdownNow();
 		try {
-			Files.writeString(
-					this.tokenFile.resolveSibling("stopped"),
-					"runtime.stop\n",
-					StandardOpenOption.CREATE,
-					StandardOpenOption.TRUNCATE_EXISTING,
-					StandardOpenOption.WRITE
-			);
-
 			Files.deleteIfExists(this.tokenFile);
 			Files.deleteIfExists(this.portFile);
 			this.sessionLock.release();

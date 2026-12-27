@@ -6,16 +6,29 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import dev.mchd.bridge.mixin.AbstractContainerScreenAccessor;
+import dev.mchd.bridge.mixin.ChatComponentAccessor;
 import dev.mchd.bridge.mixin.CreateWorldScreenInvoker;
 import dev.mchd.bridge.mixin.KeyboardHandlerInvoker;
 import dev.mchd.bridge.mixin.MouseHandlerInvoker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.core.Direction;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
@@ -56,10 +69,16 @@ final class BridgeRuntime {
     private final List<FrameWaiter> frameWaiters = new ArrayList<>();
     private final List<ScheduledAction> scheduledActions = new ArrayList<>();
     private final List<InputSequence> inputSequences = new ArrayList<>();
+    private final List<PendingObservation> observations = new ArrayList<>();
+    final ExecutionControl execution = new ExecutionControl();
     private long tick;
     private long frame;
     private long stopAtTick = -1;
+    private final String referenceScope = java.util.UUID.randomUUID().toString();
+    private Screen lastScreen;
+    private long screenGeneration;
     private WorldCreation worldCreation;
+    private boolean worldOpening;
 
     CompletableFuture<JsonElement> dispatch(String adapterId, String method, JsonObject params) {
         CompletableFuture<JsonElement> result = new CompletableFuture<>();
@@ -67,8 +86,19 @@ final class BridgeRuntime {
         return result;
     }
 
+    private FrameBurst burst;
+
+    static long realNanos() { return net.minecraft.Util.getNanos(); }
+
     void frame(Minecraft minecraft) {
         this.frame++;
+        if (burst != null) {
+            burst.capture(this, minecraft, tick, frame);
+            if (burst.done()) burst = null;
+        }
+        this.execution.boundary(this, minecraft, this.tick, this.frame, true);
+        VirtualClock.INSTANCE.boundary(frame);
+        this.completeObservations(minecraft);
         this.frameWaiters.removeIf(waiter -> {
             if (waiter.result.isCancelled()) {
                 return true;
@@ -86,6 +116,11 @@ final class BridgeRuntime {
 
     void tick(Minecraft minecraft) {
         this.tick++;
+        this.execution.boundary(this, minecraft, this.tick, this.frame, false);
+        if (this.worldOpening && (minecraft.level != null || minecraft.player != null)) {
+            this.worldOpening = false;
+        }
+        this.trackScreen(minecraft.screen);
         this.processCalls(minecraft);
         this.updateWorldCreation(minecraft);
         this.updateInputSequences(minecraft);
@@ -100,11 +135,26 @@ final class BridgeRuntime {
     }
 
 
+    void pump(Minecraft minecraft) {
+        if (!this.execution.allowTick()) {
+            if (!this.calls.isEmpty()) this.processCalls(minecraft);
+            if (!this.inputSequences.isEmpty()) this.updateInputSequences(minecraft);
+            if (!this.waiters.isEmpty()) this.updateWaiters(minecraft);
+        }
+        if (!this.execution.allowFrame()) this.completeObservations(minecraft);
+        this.execution.changed(this, minecraft, minecraft.screen);
+    }
+
     private void processCalls(Minecraft minecraft) {
         PendingCall call;
         while ((call = this.calls.poll()) != null) {
+            if (call.result.isCancelled()) continue;
             try {
-                this.handle(minecraft, call);
+                if (call.method.startsWith("gui.")) {
+                    VirtualClock.enter();
+                    try { this.handle(minecraft, call); }
+                    finally { VirtualClock.leave(); }
+                } else this.handle(minecraft, call);
             } catch (RuntimeException exception) {
                 call.result.completeExceptionally(exception);
             }
@@ -112,17 +162,28 @@ final class BridgeRuntime {
     }
 
     private void handle(Minecraft minecraft, PendingCall call) {
+        if (burst != null && burst.done()) burst = null;
+        if (VirtualClock.INSTANCE.route(call.method, call.params, call.result, burst)) return;
         switch (call.method) {
             case "runtime.status" -> call.result.complete(this.runtimeStatus(minecraft, call.adapterId));
+            case "runtime.metrics" -> call.result.complete(this.runtimeMetrics(minecraft));
+            case "audio.inspect" -> AudioProbe.inspect(minecraft, SoundInstance::getLocation, call.result);
+            case "audio.record", "audio.start", "audio.stop", "audio.status" ->
+                AudioRecorder.handle(minecraft.gameDirectory.toPath(), call.method, call.params, call.result);
             case "runtime.lifecycle" -> call.result.complete(this.lifecycle(minecraft));
+            case "execution.pause", "execution.resume", "execution.step", "execution.status",
+                    "execution.break", "execution.clear", "execution.wait", "execution.changes", "execution.trace" ->
+                this.execution.handle(this, minecraft, call.method, call.params, call.result);
             case "runtime.stop" -> {
                 call.result.complete(ok());
+                this.execution.shutdown();
                 this.stopAtTick = this.tick + 5;
                 MchdBridge.LOGGER.info("Scheduled MC Headless Debug runtime stop for tick {}", this.stopAtTick);
             }
             case "world.inspect" -> this.inspectWorld(minecraft, call);
             case "block.inspect" -> this.inspectBlock(minecraft, call);
             case "world.create" -> this.createWorld(minecraft, call);
+            case "world.open" -> this.openWorld(minecraft, call);
             case "world.configure" -> this.configureWorld(minecraft, call);
             case "world.publish" -> this.publishWorld(minecraft, call);
             case "command.execute" -> this.executeCommand(
@@ -137,17 +198,33 @@ final class BridgeRuntime {
             );
             case "player.configure" -> this.configurePlayer(minecraft, call);
             case "player.input" -> this.controlPlayer(minecraft, call);
+            case "player.useBlock" -> call.result.complete(this.useBlock(minecraft, call.params));
             case "entity.query" -> this.queryEntities(minecraft, call);
             case "entity.spawn" -> this.spawnEntity(minecraft, call);
             case "entity.configure" -> this.configureEntity(minecraft, call);
             case "entity.remove" -> this.removeEntity(minecraft, call);
             case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft));
+            case "gui.observe" -> this.observations.add(new PendingObservation(call.params.deepCopy(), call.result));
             case "gui.open" -> call.result.complete(this.openGui(minecraft, call.params));
             case "gui.click" -> call.result.complete(this.clickGui(minecraft, call.params));
+            case "gui.hover" -> call.result.complete(this.hoverGui(minecraft, call.params));
+            case "gui.scale" -> call.result.complete(this.scaleGui(minecraft, call.params));
+            case "window.resize" -> call.result.complete(FrameTarget.resize(minecraft, call.params));
+            case "chat.send" -> call.result.complete(this.sendChat(minecraft, call.params));
             case "gui.key" -> call.result.complete(this.keyGui(minecraft, call.params));
             case "input.dispatch" -> this.dispatchInput(call);
             case "input.state" -> call.result.complete(this.inputState(minecraft));
             case "gui.type" -> call.result.complete(this.typeGui(minecraft, call.params));
+            case "input.burst", "clock.capture" -> {
+                if (!execution.allowFrame() || (burst != null && !burst.done())) {
+                    throw new BridgeRpcException(-32040, "Resume rendering and finish any previous capture first");
+                }
+                if (call.method.equals("clock.capture") && (!execution.canSample() || !inputSequences.isEmpty())) {
+                    throw new BridgeRpcException(-32040, "Resume ticks, clear execution breakpoints and finish input first");
+                }
+                burst = call.method.equals("clock.capture") ? new FrameBurst(call.params, call.result)
+                        : new FrameBurst(requiredInt(call.params, "frames"), optionalInt(call.params, "key", -1), call.result);
+            }
             case "screenshot.capture" -> this.captureScreenshot(minecraft, call);
             case "wait.ticks" -> this.waitTicks(call);
             case "wait.frames" -> this.waitFrames(call);
@@ -166,7 +243,17 @@ final class BridgeRuntime {
         return status;
     }
 
-    private JsonObject lifecycle(Minecraft minecraft) {
+    private JsonObject runtimeMetrics(Minecraft minecraft) {
+        Runtime runtime = Runtime.getRuntime();
+        JsonObject metrics = new JsonObject();
+        metrics.addProperty("heapUsedBytes", runtime.totalMemory() - runtime.freeMemory());
+        metrics.addProperty("heapCommittedBytes", runtime.totalMemory());
+        metrics.addProperty("heapMaxBytes", runtime.maxMemory());
+        metrics.addProperty("frameRate", minecraft.getFps());
+        return metrics;
+    }
+
+    JsonObject lifecycle(Minecraft minecraft) {
         Screen screen = minecraft.screen;
         var overlay = minecraft.getOverlay();
         boolean gameReady = gameReady(minecraft);
@@ -185,6 +272,7 @@ final class BridgeRuntime {
         }
         JsonObject status = new JsonObject();
         status.addProperty("phase", phase);
+        status.add("execution", this.execution.status(minecraft));
         status.addProperty("tick", this.tick);
         status.addProperty("frame", this.frame);
         status.addProperty("gameReady", gameReady);
@@ -198,9 +286,42 @@ final class BridgeRuntime {
     }
 
 
+    private void openWorld(Minecraft minecraft, PendingCall call) {
+        if (minecraft.level != null || minecraft.player != null) {
+            throw new BridgeRpcException(-32010, "A world is already open");
+        }
+        if (this.worldCreation != null) {
+            throw new BridgeRpcException(-32011, "World creation is already in progress");
+        }
+        if (this.worldOpening) {
+            throw new BridgeRpcException(-32011, "World opening is already in progress");
+        }
+        if (!(minecraft.screen instanceof TitleScreen)) {
+            throw new BridgeRpcException(-32013, "Worlds can only be opened from the title screen");
+        }
+
+        String name = SavedWorld.folder(minecraft, call.params.get("name"));
+        this.worldOpening = true;
+        try {
+            minecraft.createWorldOpenFlows().openWorld(name, () -> {
+                this.worldOpening = false;
+                minecraft.setScreen(new TitleScreen());
+            });
+        } catch (RuntimeException exception) {
+            this.worldOpening = false;
+            throw exception;
+        }
+        JsonObject result = ok();
+        result.addProperty("name", name);
+        call.result.complete(result);
+    }
+
     private void createWorld(Minecraft minecraft, PendingCall call) {
         if (minecraft.level != null || minecraft.player != null) {
             throw new BridgeRpcException(-32010, "A world is already open");
+        }
+        if (this.worldOpening) {
+            throw new BridgeRpcException(-32011, "World opening is already in progress");
         }
         if (this.worldCreation != null) {
             throw new BridgeRpcException(-32011, "World creation is already in progress");
@@ -328,6 +449,9 @@ final class BridgeRuntime {
     }
 
     private void inspectBlock(Minecraft minecraft, PendingCall call) {
+        if (!call.params.has("position") || !call.params.get("position").isJsonArray()) {
+            throw new BridgeRpcException(-32602, "block.inspect expects {\"position\":[x,y,z]}");
+        }
         JsonArray position = call.params.getAsJsonArray("position");
         BlockPos blockPos = new BlockPos(
                 (int) number(position, 0),
@@ -371,14 +495,18 @@ final class BridgeRuntime {
 
 
     private void publishWorld(Minecraft minecraft, PendingCall call) {
-        boolean allowCommands = optionalBoolean(call.params, "allowCommands", true);
-        String gameMode = optionalString(call.params, "gameMode", "creative");
+        // Publishing refreshes the local player's chat; run on the client thread like the LAN screen.
+        var server = minecraft.getSingleplayerServer();
+        if (server == null || server.isPublished()) throw new BridgeRpcException(-32012, "Expected an unpublished integrated server");
         int port = optionalInt(call.params, "port", 25565);
-        this.executeCommand(
-                minecraft,
-                "publish " + allowCommands + " " + gameMode + " " + port,
-                call.result
-        );
+        if (port < 1 || port > 65535) throw new BridgeRpcException(-32602, "Invalid LAN port");
+        var mode = net.minecraft.world.level.GameType.valueOf(optionalString(call.params, "gameMode", server.getDefaultGameType().getName()).toUpperCase(java.util.Locale.ROOT));
+        boolean allowCommands = optionalBoolean(call.params, "allowCommands", true);
+        if (!LanPublisher.publish(server, mode, allowCommands, port)) throw new BridgeRpcException(-32012, "Could not publish LAN server");
+        JsonObject response = ok();
+        response.addProperty("executed", 1);
+        response.addProperty("result", port);
+        call.result.complete(response);
     }
 
     private void configurePlayer(Minecraft minecraft, PendingCall call) {
@@ -472,6 +600,7 @@ final class BridgeRuntime {
         result.addProperty("middlePressed", minecraft.mouseHandler.isMiddlePressed());
         result.addProperty("rightPressed", minecraft.mouseHandler.isRightPressed());
         result.addProperty("grabbed", minecraft.mouseHandler.isMouseGrabbed());
+        result.addProperty("sneak", minecraft.options.keyShift.isDown());
         result.addProperty("windowWidth", window.getScreenWidth());
         result.addProperty("windowHeight", window.getScreenHeight());
         result.addProperty("guiWidth", window.getGuiScaledWidth());
@@ -538,7 +667,13 @@ final class BridgeRuntime {
         }
     }
 
-    private static void dispatchInputEvent(Minecraft minecraft, JsonObject event) {
+    static void dispatchInputEvent(Minecraft minecraft, JsonObject event) {
+        VirtualClock.enter();
+        try { sendInputEvent(minecraft, event); }
+        finally { VirtualClock.leave(); }
+    }
+
+    private static void sendInputEvent(Minecraft minecraft, JsonObject event) {
         String type = requiredString(event, "type");
         long windowHandle = minecraft.getWindow().getWindow();
         switch (type) {
@@ -605,6 +740,10 @@ final class BridgeRuntime {
     }
 
 
+    static int selectedSlot(Minecraft minecraft) {
+        return minecraft.player.getInventory().selected;
+    }
+
     private JsonObject playerState(Minecraft minecraft) {
         var player = requirePlayer(minecraft);
         JsonObject result = new JsonObject();
@@ -615,7 +754,7 @@ final class BridgeRuntime {
         result.addProperty("yaw", player.getYRot());
         result.addProperty("pitch", player.getXRot());
         result.addProperty("health", player.getHealth());
-        result.addProperty("selectedSlot", player.getInventory().selected);
+        result.addProperty("selectedSlot", selectedSlot(minecraft));
         return result;
     }
 
@@ -642,27 +781,27 @@ final class BridgeRuntime {
     }
 
     private void listPlayers(Minecraft minecraft, PendingCall call) {
-        MinecraftServer server = minecraft.getSingleplayerServer();
-        if (server == null) {
-            throw new BridgeRpcException(-32012, "No integrated server is running");
+        if (minecraft.getConnection() == null) {
+            throw new BridgeRpcException(-32012, "No server connection is available");
         }
-        server.execute(() -> {
-            JsonArray result = new JsonArray();
-            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                JsonObject value = new JsonObject();
-                value.addProperty("uuid", player.getUUID().toString());
-                value.addProperty("name", player.getName().getString());
-                value.addProperty("x", player.getX());
-                value.addProperty("y", player.getY());
-                value.addProperty("z", player.getZ());
-                result.add(value);
-            }
-            call.result.complete(result);
-        });
+        JsonArray result = new JsonArray();
+        for (PlayerInfo player : minecraft.getConnection().getOnlinePlayers()) {
+            JsonObject value = new JsonObject();
+            value.addProperty("uuid", player.getProfile().getId().toString());
+            value.addProperty("name", player.getProfile().getName());
+            value.addProperty("latency", player.getLatency());
+            value.addProperty("gameMode", player.getGameMode().getName());
+            result.add(value);
+        }
+        call.result.complete(result);
     }
 
 
     private void queryEntities(Minecraft minecraft, PendingCall call) {
+        if (optionalBoolean(call.params, "client", false)) {
+            call.result.complete(ClientEntities.inspect(minecraft, call.params));
+            return;
+        }
         MinecraftServer server = minecraft.getSingleplayerServer();
         if (server == null) {
             throw new BridgeRpcException(-32012, "No integrated server is running");
@@ -731,39 +870,84 @@ final class BridgeRuntime {
         JsonObject result = new JsonObject();
         Screen screen = minecraft.screen;
         var window = minecraft.getWindow();
+        String screenId = screenId(screen);
+        double mouseX = minecraft.mouseHandler.xpos() * window.getGuiScaledWidth() / window.getScreenWidth();
+        double mouseY = minecraft.mouseHandler.ypos() * window.getGuiScaledHeight() / window.getScreenHeight();
         result.add("screen", screen == null ? JsonNull.INSTANCE : new JsonPrimitive(screen.getClass().getName()));
+        result.add("overlay", minecraft.getOverlay() == null ? JsonNull.INSTANCE : new JsonPrimitive(minecraft.getOverlay().getClass().getName()));
         result.addProperty("width", screen == null ? window.getGuiScaledWidth() : screen.width);
         result.addProperty("height", screen == null ? window.getGuiScaledHeight() : screen.height);
-        result.addProperty(
-                "mouseX",
-                minecraft.mouseHandler.xpos() * window.getGuiScaledWidth() / window.getScreenWidth()
-        );
-        result.addProperty(
-                "mouseY",
-                minecraft.mouseHandler.ypos() * window.getGuiScaledHeight() / window.getScreenHeight()
-        );
+        result.addProperty("guiScale", window.getGuiScale());
+        result.addProperty("mouseX", mouseX);
+        result.addProperty("mouseY", mouseY);
         JsonArray widgets = new JsonArray();
         if (screen != null) {
             int index = 0;
             for (GuiEventListener child : screen.children()) {
                 JsonObject widget = new JsonObject();
-                widget.addProperty("index", index++);
+                widget.addProperty("index", index);
                 widget.addProperty("type", child.getClass().getName());
                 widget.addProperty("focused", child == screen.getFocused());
-                if (child instanceof AbstractWidget abstractWidget) {
-                    widget.addProperty("message", abstractWidget.getMessage().getString());
-                    widget.addProperty("x", abstractWidget.getX());
-                    widget.addProperty("y", abstractWidget.getY());
-                    widget.addProperty("width", abstractWidget.getWidth());
-                    widget.addProperty("height", abstractWidget.getHeight());
-                    widget.addProperty("active", abstractWidget.active);
-                    widget.addProperty("visible", abstractWidget.visible);
-                    widget.addProperty("hovered", abstractWidget.isHovered());
+                if (child instanceof AbstractWidget value) {
+                    widget.addProperty("message", value.getMessage().getString());
+                    widget.addProperty("x", value.getX());
+                    widget.addProperty("y", value.getY());
+                    widget.addProperty("width", value.getWidth());
+                    widget.addProperty("height", value.getHeight());
+                    widget.addProperty("active", value.active);
+                    widget.addProperty("visible", value.visible);
+                    widget.addProperty("hovered", value.isHovered());
+                    widget.addProperty("ref", ref("widget", screenId, index, value.getX(), value.getY(), value.getWidth(), value.getHeight()));
                 }
                 widgets.add(widget);
+                index++;
             }
         }
         result.add("widgets", widgets);
+        JsonArray slots = new JsonArray();
+        JsonArray tooltip = new JsonArray();
+        if (screen instanceof AbstractContainerScreen<?> container) {
+            AbstractContainerScreenAccessor access = (AbstractContainerScreenAccessor) container;
+            int index = 0;
+            for (var slot : access.mchd$menu().slots) {
+                int x = access.mchd$leftPos() + slot.x;
+                int y = access.mchd$topPos() + slot.y;
+                var stack = slot.getItem();
+                JsonObject value = new JsonObject();
+                value.addProperty("index", index);
+                value.addProperty("x", x);
+                value.addProperty("y", y);
+                value.addProperty("width", 16);
+                value.addProperty("height", 16);
+                value.addProperty("item", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+                value.addProperty("count", stack.getCount());
+                value.addProperty("empty", stack.isEmpty());
+                value.addProperty("active", slot.isActive());
+                value.addProperty("playerInventory", minecraft.player != null && slot.container == minecraft.player.getInventory());
+                value.addProperty("hovered", slot == access.mchd$hoveredSlot());
+                value.addProperty("ref", ref("slot", screenId, index, x, y, 16, 16));
+                slots.add(value);
+                if (slot == access.mchd$hoveredSlot() && !stack.isEmpty()) {
+                    for (Component line : stack.getTooltipLines(Item.TooltipContext.of(minecraft.level), minecraft.player, TooltipFlag.NORMAL)) {
+                        tooltip.add(line.getString());
+                    }
+                }
+                index++;
+            }
+        }
+        result.add("slots", slots);
+        result.add("tooltip", tooltip);
+        JsonArray chat = new JsonArray();
+        if (minecraft.gui != null) {
+            for (var line : ((ChatComponentAccessor) minecraft.gui.getChat()).mchd$trimmedMessages()) {
+                if (chat.size() == 20) break;
+                JsonObject value = new JsonObject();
+                value.addProperty("text", formattedText(line.content()));
+                value.addProperty("addedTime", line.addedTime());
+                chat.add(value);
+            }
+        }
+        result.add("chat", chat);
         return result;
     }
 
@@ -780,13 +964,45 @@ final class BridgeRuntime {
 
     private JsonObject clickGui(Minecraft minecraft, JsonObject params) {
         Screen screen = requireScreen(minecraft);
-        double x = requiredDouble(params, "x");
-        double y = requiredDouble(params, "y");
+        double[] point = params.has("ref") ? resolveRef(minecraft, requiredString(params, "ref")) : new double[]{requiredDouble(params, "x"), requiredDouble(params, "y")};
+        double x = point[0];
+        double y = point[1];
         int button = optionalInt(params, "button", 0);
         JsonObject result = ok();
         result.addProperty("handled", screen.mouseClicked(x, y, button));
         screen.mouseReleased(x, y, button);
         return result;
+    }
+
+    private JsonObject hoverGui(Minecraft minecraft, JsonObject params) {
+        double[] point = params.has("ref") ? resolveRef(minecraft, requiredString(params, "ref")) : new double[]{requiredDouble(params, "x"), requiredDouble(params, "y")};
+        var window = minecraft.getWindow();
+        ((MouseHandlerInvoker) minecraft.mouseHandler).mchd$onMove(window.getWindow(), point[0] * window.getScreenWidth() / window.getGuiScaledWidth(), point[1] * window.getScreenHeight() / window.getGuiScaledHeight());
+        JsonObject result = ok();
+        result.addProperty("x", point[0]);
+        result.addProperty("y", point[1]);
+        return result;
+    }
+
+    private JsonObject scaleGui(Minecraft minecraft, JsonObject params) {
+        int scale = requiredInt(params, "scale");
+        if (scale < 0) throw new BridgeRpcException(-32602, "scale must not be negative");
+        minecraft.options.guiScale().set(scale);
+        minecraft.resizeDisplay();
+        this.screenGeneration++;
+        JsonObject result = ok();
+        result.addProperty("scale", minecraft.getWindow().getGuiScale());
+        return result;
+    }
+
+    private JsonObject sendChat(Minecraft minecraft, JsonObject params) {
+        if (minecraft.getConnection() == null) throw new BridgeRpcException(-32012, "No server connection is available");
+        String message = requiredString(params, "message");
+        if (message.isBlank() || message.length() > 256 || message.startsWith("/")) {
+            throw new BridgeRpcException(-32602, "Expected a chat message, not a command");
+        }
+        minecraft.getConnection().sendChat(message);
+        return ok();
     }
 
     private JsonObject keyGui(Minecraft minecraft, JsonObject params) {
@@ -813,6 +1029,42 @@ final class BridgeRuntime {
         JsonObject result = ok();
         result.addProperty("handledCodepoints", handled);
         return result;
+    }
+
+    private void completeObservations(Minecraft minecraft) {
+        if (this.observations.isEmpty()) return;
+        for (PendingObservation observation : this.observations) {
+            if (observation.result.isCancelled()) continue;
+            try {
+                JsonObject result = new JsonObject();
+                result.add("gui", inspectGui(minecraft));
+                result.add("input", inputState(minecraft));
+                result.add("lifecycle", lifecycle(minecraft));
+                result.add("crosshair", FrameTarget.inspect(minecraft));
+                if (!observation.params.has("name")) {
+                    observation.result.complete(result);
+                    continue;
+                }
+                var capture = new CompletableFuture<JsonElement>();
+                capture.whenComplete((value, failure) -> {
+                    if (failure != null) observation.result.completeExceptionally(failure);
+                    else {
+                        result.add("screenshot", value);
+                        observation.result.complete(result);
+                    }
+                });
+                captureScreenshot(minecraft, new PendingCall("", "screenshot.capture", observation.params, capture));
+            } catch (RuntimeException failure) {
+                observation.result.completeExceptionally(failure);
+            }
+        }
+        this.observations.clear();
+    }
+
+    void captureFrame(Minecraft minecraft, String name, CompletableFuture<JsonElement> result) {
+        JsonObject params = new JsonObject();
+        params.addProperty("name", name);
+        captureScreenshot(minecraft, new PendingCall("", "screenshot.capture", params, result));
     }
 
     private void captureScreenshot(Minecraft minecraft, PendingCall call) {
@@ -973,10 +1225,63 @@ final class BridgeRuntime {
         });
     }
 
+    private JsonObject useBlock(Minecraft minecraft, JsonObject params) {
+        var player = requirePlayer(minecraft);
+        if (minecraft.gameMode == null || minecraft.level == null) throw new BridgeRpcException(-32012, "No world is available");
+        BlockPos pos = new BlockPos(requiredInt(params, "x"), requiredInt(params, "y"), requiredInt(params, "z"));
+        Direction face = Direction.byName(optionalString(params, "face", "up"));
+        if (face == null) throw new BridgeRpcException(-32602, "Invalid block face");
+        BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(pos), face, pos, false);
+        var interaction = minecraft.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        JsonObject result = ok();
+        result.addProperty("result", interaction.name());
+        return result;
+    }
+
+    private static String formattedText(net.minecraft.util.FormattedCharSequence sequence) {
+        StringBuilder text = new StringBuilder();
+        sequence.accept((index, style, codepoint) -> {
+            text.appendCodePoint(codepoint);
+            return true;
+        });
+        return text.toString();
+    }
+
+    private void trackScreen(Screen screen) {
+        if (screen != this.lastScreen) {
+            this.lastScreen = screen;
+            this.screenGeneration++;
+        }
+    }
+
+    private String screenId(Screen screen) {
+        this.trackScreen(screen);
+        return this.referenceScope + ":" + this.screenGeneration;
+    }
+
+    private static String ref(String kind, String screen, int index, int x, int y, int width, int height) {
+        return kind + ":" + screen + ":" + index + ":" + x + ":" + y + ":" + width + ":" + height;
+    }
+
+    private double[] resolveRef(Minecraft minecraft, String requested) {
+        JsonObject gui = inspectGui(minecraft);
+        for (String collection : List.of("widgets", "slots")) {
+            for (JsonElement element : gui.getAsJsonArray(collection)) {
+                JsonObject value = element.getAsJsonObject();
+                if (value.has("ref") && requested.equals(value.get("ref").getAsString())) {
+                    if (!value.get("active").getAsBoolean() || (value.has("visible") && !value.get("visible").getAsBoolean())) {
+                        throw new BridgeRpcException(-32014, "Inactive or hidden GUI reference: " + requested);
+                    }
+                    return new double[]{value.get("x").getAsDouble() + value.get("width").getAsDouble() / 2.0, value.get("y").getAsDouble() + value.get("height").getAsDouble() / 2.0};
+                }
+            }
+        }
+        throw new BridgeRpcException(-32014, "Stale or unknown GUI reference: " + requested);
+    }
+
     private static boolean worldLoaded(Minecraft minecraft) {
         return minecraft.player != null
                 && minecraft.level != null
-                && minecraft.getSingleplayerServer() != null
                 && minecraft.level.hasChunk(
                 minecraft.player.chunkPosition().x,
                 minecraft.player.chunkPosition().z
@@ -1076,6 +1381,8 @@ final class BridgeRuntime {
         }
         return values.get(index).getAsDouble();
     }
+
+    private record PendingObservation(JsonObject params, CompletableFuture<JsonElement> result) {}
 
     private record PendingCall(
             String adapterId,
