@@ -34,6 +34,8 @@ describe('input ownership', () => {
 
     await expect(ownerState(target)).resolves.toBe('human');
     await expect(authorizeManagedRpc(target, 'gui.click')).rejects.toThrow('human');
+    await expect(authorizeManagedRpc(target, 'world.leave')).rejects.toThrow('human');
+    await expect(authorizeManagedRpc(target, 'resources.reload')).rejects.toThrow('human');
     await expect(authorizeManagedRpc(target, 'input.burst')).rejects.toThrow('human');
     await expect(authorizeManagedRpc(target, 'clock.capture')).rejects.toThrow('human');
     await expect(authorizeManagedRpc(target, 'clock.advance')).rejects.toThrow('human');

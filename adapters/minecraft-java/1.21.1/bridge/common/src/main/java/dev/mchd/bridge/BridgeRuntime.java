@@ -41,6 +41,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -52,6 +53,23 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 final class BridgeRuntime {
+    static boolean checkpointScreenOpen(Minecraft game) { return game.screen != null; }
+    private final WorldCheckpoint checkpoint = new WorldCheckpoint();
+
+    static int checkpointSlot(ServerPlayer player) {
+        return player.getInventory().selected;
+    }
+
+    static void restoreSlot(ServerPlayer player, int slot) {
+        player.getInventory().selected = slot;
+        player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetCarriedItemPacket(slot));
+    }
+
+    static void captureRegion(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate template,
+            net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos origin, net.minecraft.core.Vec3i size) {
+        template.fillFromWorld(level, origin, size, true, null);
+    }
+
     private static final Pattern SAFE_SCREENSHOT_NAME =
             Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]*");
     private static final Pattern SAFE_ENTITY_TYPE =
@@ -79,6 +97,8 @@ final class BridgeRuntime {
     private long screenGeneration;
     private WorldCreation worldCreation;
     private boolean worldOpening;
+    private boolean worldLeaving;
+    private volatile boolean resourcesReloading;
 
     CompletableFuture<JsonElement> dispatch(String adapterId, String method, JsonObject params) {
         CompletableFuture<JsonElement> result = new CompletableFuture<>();
@@ -184,6 +204,9 @@ final class BridgeRuntime {
             case "block.inspect" -> this.inspectBlock(minecraft, call);
             case "world.create" -> this.createWorld(minecraft, call);
             case "world.open" -> this.openWorld(minecraft, call);
+            case "world.leave" -> this.leaveWorld(minecraft, call);
+            case "world.checkpoint" -> checkpoint.handle(minecraft, call.params, call.result);
+            case "resources.reload" -> this.reloadResources(minecraft, call);
             case "world.configure" -> this.configureWorld(minecraft, call);
             case "world.publish" -> this.publishWorld(minecraft, call);
             case "command.execute" -> this.executeCommand(
@@ -204,6 +227,7 @@ final class BridgeRuntime {
             case "entity.configure" -> this.configureEntity(minecraft, call);
             case "entity.remove" -> this.removeEntity(minecraft, call);
             case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft));
+            case "gui.trace" -> GuiTrace.request(call.params, call.result);
             case "gui.observe" -> this.observations.add(new PendingObservation(call.params.deepCopy(), call.result));
             case "gui.open" -> call.result.complete(this.openGui(minecraft, call.params));
             case "gui.click" -> call.result.complete(this.clickGui(minecraft, call.params));
@@ -533,6 +557,97 @@ final class BridgeRuntime {
             requirePlayer(minecraft).getInventory().selected = call.params.get("selectedSlot").getAsInt();
         }
         this.executeCommands(minecraft, commands, call.result);
+    }
+
+    private void leaveWorld(Minecraft minecraft, PendingCall call) {
+        if (this.worldLeaving) {
+            throw new BridgeRpcException(-32011, "World disconnect is already in progress");
+        }
+        if (this.resourcesReloading || minecraft.getOverlay() != null) {
+            throw new BridgeRpcException(-32040, "Wait for resource loading to finish before leaving the world");
+        }
+        if (this.worldCreation != null || this.worldOpening) {
+            throw new BridgeRpcException(-32011, "Wait for world loading to finish before leaving it");
+        }
+        if (minecraft.getSingleplayerServer() == null || minecraft.level == null) {
+            throw new BridgeRpcException(-32012, "No integrated world is open");
+        }
+        if (this.burst != null && !this.burst.done()) {
+            throw new BridgeRpcException(-32040, "Finish the active frame capture before leaving the world");
+        }
+
+        this.worldLeaving = true;
+        try {
+            this.clearInputForWorldLeave(minecraft);
+            // In 1.21.1 the pause screen closes the local connection before waiting for server shutdown.
+            minecraft.level.disconnect();
+            minecraft.disconnect();
+            minecraft.setScreen(new TitleScreen());
+        } finally {
+            this.worldLeaving = false;
+        }
+        if (!this.menuReady(minecraft)) {
+            throw new BridgeRpcException(-32012, "World disconnected without reaching a safe title menu");
+        }
+        call.result.complete(ok());
+    }
+
+    private void clearInputForWorldLeave(Minecraft minecraft) {
+        for (InputSequence sequence : this.inputSequences) {
+            sequence.result.completeExceptionally(new BridgeRpcException(
+                    -32040,
+                    "Input sequence cancelled because the world is leaving"
+            ));
+        }
+        this.inputSequences.clear();
+        this.scheduledActions.clear();
+        KeyMapping.releaseAll();
+        if (minecraft.mouseHandler.isLeftPressed()) releaseMouseButton(minecraft, 0);
+        if (minecraft.mouseHandler.isRightPressed()) releaseMouseButton(minecraft, 1);
+        if (minecraft.mouseHandler.isMiddlePressed()) releaseMouseButton(minecraft, 2);
+        minecraft.mouseHandler.releaseMouse();
+    }
+
+    private static void releaseMouseButton(Minecraft minecraft, int button) {
+        JsonObject event = new JsonObject();
+        event.addProperty("type", "mouseButton");
+        event.addProperty("button", button);
+        event.addProperty("action", "release");
+        dispatchInputEvent(minecraft, event);
+    }
+
+    private void reloadResources(Minecraft minecraft, PendingCall call) {
+        if (this.resourcesReloading) {
+            throw new BridgeRpcException(-32040, "A resource reload is already in progress");
+        }
+        if (this.worldLeaving) {
+            throw new BridgeRpcException(-32040, "Wait for world disconnect to finish before reloading resources");
+        }
+        if (!this.execution.allowFrame() || (this.burst != null && !this.burst.done())) {
+            throw new BridgeRpcException(-32040, "Resume rendering and finish frame capture before reloading resources");
+        }
+        if (minecraft.getOverlay() != null) {
+            throw new BridgeRpcException(-32040, "Wait for the current loading overlay before reloading resources");
+        }
+        this.resourcesReloading = true;
+        try {
+            IterationResources.reload(minecraft).whenComplete((unused, error) -> {
+                this.resourcesReloading = false;
+                if (call.result.isCancelled()) return;
+                if (error == null) call.result.complete(ok());
+                else call.result.completeExceptionally(
+                        error instanceof java.util.concurrent.CompletionException && error.getCause() != null
+                                ? error.getCause()
+                                : error
+                );
+            });
+        } catch (IOException error) {
+            this.resourcesReloading = false;
+            throw new BridgeRpcException(-32050, "Could not prepare iteration resource pack: " + error.getMessage());
+        } catch (RuntimeException error) {
+            this.resourcesReloading = false;
+            throw error;
+        }
     }
 
     private void controlPlayer(Minecraft minecraft, PendingCall call) {
@@ -1072,6 +1187,12 @@ final class BridgeRuntime {
         if (!SAFE_SCREENSHOT_NAME.matcher(name).matches()) {
             throw new BridgeRpcException(-32602, "Invalid screenshot name: " + name);
         }
+        if (call.params.has("matte")) {
+            String color = requiredString(call.params, "matte");
+            call.params.remove("matte");
+            HudMatte.request(color, () -> captureScreenshot(minecraft, call), call.result);
+            return;
+        }
         String filename = name.endsWith(".png") ? name : name + ".png";
         File screenshot = new File(new File(minecraft.gameDirectory, "screenshots"), filename);
         Screenshot.grab(
@@ -1110,7 +1231,7 @@ final class BridgeRuntime {
         String condition = requiredString(call.params, "condition");
         Predicate<Minecraft> predicate = switch (condition) {
             case "gameReady" -> BridgeRuntime::gameReady;
-            case "menuReady" -> BridgeRuntime::menuReady;
+            case "menuReady" -> this::menuReady;
             case "worldLoaded" -> BridgeRuntime::worldLoaded;
             case "worldReady" -> BridgeRuntime::worldReady;
             case "screen" -> {
@@ -1292,8 +1413,9 @@ final class BridgeRuntime {
         return minecraft.isGameLoadFinished() && minecraft.getOverlay() == null;
     }
 
-    private static boolean menuReady(Minecraft minecraft) {
-        return gameReady(minecraft)
+    private boolean menuReady(Minecraft minecraft) {
+        return !this.worldLeaving
+                && gameReady(minecraft)
                 && minecraft.level == null
                 && minecraft.player == null
                 && minecraft.screen != null

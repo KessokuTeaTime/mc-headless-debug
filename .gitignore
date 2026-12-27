@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 **/.gradle/
+**/.architectury-transformer/
 **/build/
 packages/adapter-minecraft-java-1.21.1/bridge/
 packages/adapter-minecraft-java-26.1.2/bridge/

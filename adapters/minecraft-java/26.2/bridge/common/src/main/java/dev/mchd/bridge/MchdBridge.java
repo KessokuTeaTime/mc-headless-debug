@@ -50,6 +50,10 @@ public final class MchdBridge {
 		RUNTIME.tick(minecraft);
 	}
 
+	static void captureTrace(java.util.concurrent.CompletableFuture<com.google.gson.JsonElement> capture) {
+		RUNTIME.captureFrame(Minecraft.getInstance(), "trace-" + java.util.UUID.randomUUID(), capture);
+	}
+
 	public static void frame(Minecraft minecraft) {
 		VirtualClock.resetScope();
 		RUNTIME.frame(minecraft);

@@ -26,6 +26,10 @@ tasks.compileJava {
         sharedBridge.resolve("FrameTarget.java"),
         sharedBridge.resolve("VirtualClock.java"),
         sharedBridge.resolve("SavedWorld.java"),
+        sharedBridge.resolve("WorldCheckpoint.java"),
+        sharedBridge.resolve("HudMatte.java"),
+        sharedBridge.resolve("GuiTrace.java"),
+        sharedBridge.resolve("DrawSource.java"),
         sharedBridge.resolve("ExecutionControl.java"),
         sharedBridge.resolve("BridgeServer.java"),
         sharedBridge.resolve("MchdBridge.java")

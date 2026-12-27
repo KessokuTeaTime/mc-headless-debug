@@ -36,6 +36,7 @@ export { investigate, investigationSchema } from './investigate.js';
 export { cause, causeSchema } from './cause.js';
 export { inquire, inquirySchema } from './inquiry.js';
 export {service,serviceSchema} from './service.js';
+export { iterationSchema } from './iteration.js';
 export { health, type ServiceHealth } from './service-health.js';
 export { recording } from './recording.js';
 export { runRuntime } from './runtime.js';

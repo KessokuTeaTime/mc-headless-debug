@@ -10,6 +10,8 @@ import { sha256 } from './comparison.js';
 import { z } from 'zod';
 import { scenarioTargetSchema as id } from '@mc-headless-debug/protocol';
 import { inquire } from './inquiry.js';
+import { iterationSchema } from './iteration.js';
+import { IterationPool } from './iteration-pool.js';
 import { readProjectConfig } from './config.js';
 import { getClientStatus, exclusive, writeJson } from './sessions.js';
 import { readTargetConfig } from './target.js';
@@ -31,6 +33,7 @@ const lease = {
   token: z.string().optional(),
 };
 export const serviceSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('iterate'), request: iterationSchema }),
   z.strictObject({ action: z.literal('health'), config: path, session: id, target: id.default('alice') }),
   z.strictObject({
     action: z.literal('collect'),
@@ -146,7 +149,8 @@ export async function serve(input: Resources) {
           await emit(j.state, j.id, j.agent);
         }
       const active = () => state.jobs.filter((j) => j.state === 'running');
-      const costs = () => [...active(), ...Object.values(state.leases)].map((r) => r.cost);
+      const iterations = new IterationPool(join(dir, 'iterations'));
+      const costs = () => [...active(), ...Object.values(state.leases)].map(r => r.cost).concat(iterations.costs());
       async function schedule() {
         for (const [key, l] of Object.entries(state.leases))
           if (l.expires <= Date.now()) {
@@ -215,6 +219,14 @@ export async function serve(input: Resources) {
         });
       }
       async function dispatch(q: z.output<typeof serviceSchema>) {
+        if (q.action === 'iterate') {
+          const { task } = await serial(async () => {
+            if (closing) throw new Error('Service stopping');
+            await schedule();
+            return { task: iterations.dispatch(q.request, cost => fits(max, costs(), cost)) };
+          });
+          return task;
+        }
         if (q.action === 'health') return health(q.config, q.session, q.target);
         if (q.action === 'collect') return collect(q.config, q.session, q.olderThanMs, q.apply);
         if (q.action === 'events') {
@@ -239,6 +251,7 @@ export async function serve(input: Resources) {
               max,
               jobs: jobs.filter((j) => !q.job || q.job === j.id),
               leases: state.leases,
+              iterations: iterations.status(),
               cursor: state.events.length,
             };
           if (q.action === 'history')
@@ -320,7 +333,9 @@ export async function serve(input: Resources) {
         });
         client.on('end', async () => {
           try {
-            const result = await dispatch(serviceSchema.parse(JSON.parse(text)));
+            const request = serviceSchema.parse(JSON.parse(text));
+            if (request.action === 'iterate') client.setTimeout(0);
+            const result = await dispatch(request);
             client.end(JSON.stringify({ result }));
           } catch (e) {
             client.end(JSON.stringify({ error: errorText(e) }));
@@ -332,7 +347,10 @@ export async function serve(input: Resources) {
         server.listen(socket(), ok);
       });
       await schedule();
-      const interval = setInterval(() => void serial(schedule), 1000);
+      const interval = setInterval(() => {
+        iterations.expire();
+        void serial(schedule);
+      }, 1000);
       console.log(`Listening on ${socket()}`);
       await new Promise<void>((done) => {
         const stop = () => {
@@ -346,6 +364,7 @@ export async function serve(input: Resources) {
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
       });
+      await iterations.close();
       while (active().length) await new Promise<void>((done) => setTimeout(done, 200));
       await tail;
     },
@@ -354,24 +373,65 @@ export async function serve(input: Resources) {
 }
 export async function service(input: z.input<typeof serviceSchema>) {
   const q = serviceSchema.parse(input);
+  if (q.action === 'iterate') {
+    const request = q.request;
+    if (request.config && request.project) throw new Error('Choose --config or --project');
+    if (request.project && request.build) throw new Error('Build externally with --project or use a trusted --config for --build');
+    if (request.loader && !request.project) throw new Error('--loader requires --project');
+    if ((request.action === 'run') !== !!request.scenario) throw new Error('Only iterate run requires a scenario');
+    if (request.project) request.project = resolve(request.project);
+    else request.config = resolve(request.config ?? 'mchd.config.yaml');
+    if (request.scenario) request.scenario = resolve(request.scenario);
+    if (request.row !== undefined) {
+      if (!request.scenario || request.matrix || request.setup || request.reset || request.checkpoint) {
+        throw new Error('Use --row with a matrix report instead of a scenario and no matrix, setup, reset or checkpoint overrides');
+      }
+      const batch = dirname(request.scenario);
+      const { rows, replay } = z.object({
+        rows: z.array(z.object({ row: z.int() })),
+        replay: z.object({ setup: z.boolean(), reset: z.boolean(), checkpoint: iterationSchema.shape.checkpoint }),
+      }).parse(JSON.parse(await readFile(request.scenario, 'utf8')));
+      if (rows[request.row - 1]?.row !== request.row) throw new Error(`No recorded matrix row ${request.row}`);
+      request.scenario = join(batch, `case-${request.row}.json`);
+      if (replay.setup) request.setup = join(batch, 'setup.json');
+      if (replay.reset) request.reset = join(batch, 'reset.json');
+      if (replay.checkpoint) request.checkpoint = replay.checkpoint;
+    }
+    if (request.matrix) {
+      if (request.action !== 'run') throw new Error('Only iterate run accepts matrix');
+      request.matrix = resolve(request.matrix);
+    }
+    if (request.setup) request.setup = resolve(request.setup);
+    if (request.checkpoint && (request.reset || request.action !== 'run')) {
+      throw new Error('Use checkpoint only with iterate run and without reset');
+    }
+    if (request.reset) {
+      if (request.action !== 'run') throw new Error('Only iterate run accepts reset');
+      request.reset = resolve(request.reset);
+    }
+  }
   if ('file' in q) q.file = resolve(q.file);
   if ('ttl' in q && !q.token && process.env.MCHD_LEASE) q.token = process.env.MCHD_LEASE;
   if ('config' in q) q.config = resolve(q.config);
   if ('evidence' in q) q.evidence = q.evidence.map((p) => resolve(p));
-  return new Promise<unknown>((ok, fail) => {
-    const client = createConnection(socket(), () => client.end(JSON.stringify(q)));
-    let text = '';
-    client.setEncoding('utf8');
-    client.on('data', (part) => (text += part));
-    client.on('error', fail);
-    client.on('end', () => {
-      try {
-        const reply = JSON.parse(text);
-        if (reply.error) fail(new Error(reply.error));
-        else ok(reply.result);
-      } catch (e) {
-        fail(e);
-      }
-    });
+  const { promise, resolve: ok, reject: fail } = Promise.withResolvers<unknown>();
+  const client = createConnection(socket(), () => client.end(JSON.stringify(q)));
+  let text = '';
+  client.setEncoding('utf8');
+  client.on('data', part => (text += part));
+  client.on('error', (error: NodeJS.ErrnoException) => {
+    if (q.action === 'iterate' && ['ENOENT', 'ECONNREFUSED'].includes(error.code ?? '')) {
+      fail(new Error('Start mchd serve in a separate terminal before using iterate'));
+    } else fail(error);
   });
+  client.on('end', () => {
+    try {
+      const reply = JSON.parse(text);
+      if (reply.error) fail(new Error(reply.error));
+      else ok(reply.result);
+    } catch (error) {
+      fail(error);
+    }
+  });
+  return promise;
 }

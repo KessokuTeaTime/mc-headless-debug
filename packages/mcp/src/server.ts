@@ -15,7 +15,7 @@ import {
   initializeProject, initSchema, smoke, probe, probeSchema, onboard, onboardSchema,
   focus, focusSchema,
   audio, audioSchema,
-  service, serviceSchema,
+  service, serviceSchema, iterationSchema,
   animation, animationRequestSchema, clock, clockSchema,
   runDoctor, diagnose, warmup, pruneSession, burstSchema, captureBurst, assist, assistSchema
 } from '@mc-headless-debug/cli';
@@ -345,6 +345,15 @@ server.registerTool('minecraft_init', {
   description:'Preview a project configuration without launching Gradle. Set preview:false only to create new files in a trusted project.',
   inputSchema:{...initSchema.shape,directory:z.string().default('.'),preview:z.boolean().default(true)}
 },async ({directory,...options})=>({content:[{type:'text',text:JSON.stringify(await initializeProject(directory,options))}]}));
+
+server.registerTool('minecraft_iterate', {
+  description: 'Warm, reuse, inspect or stop a Docker client on mchd serve. Run an in-world scenario with optional matrix YAML path and checkpoint scopes. To replay one case set scenario to its matrix report path and row to its 1-based number. Use project for external Gradle detection or config for explicit JARs.',
+  inputSchema: iterationSchema.shape,
+}, async request => {
+  const result = await service({ action: 'iterate', request });
+  return { isError: !!result && typeof result === 'object' && 'passed' in result && !result.passed,
+    content: [{ type: 'text', text: JSON.stringify(result) }] };
+});
 
 server.registerTool('minecraft_onboard', {
   description: 'Preflight a trusted mod. Select its configured smoke suite or an external Docker probe. Set probe:true to ignore existing config. No build or game launch unless run:true.',

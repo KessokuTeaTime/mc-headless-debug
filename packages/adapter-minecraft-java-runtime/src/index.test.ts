@@ -53,13 +53,14 @@ describe('Minecraft Java runtime adapter', () => {
       ['-version'],
       '/state/runtime',
       {},
-      { dockerImage: 'mchd-test', dockerPlatform: 'linux/amd64', publishPorts: [25565] },
+      { dockerImage: 'mchd-test', dockerPlatform: 'linux/amd64', publishPorts: [25565], containerMemoryMiB: 4096 },
       { projectRoot: '/project', runtimeDirectory: '/state/runtime', port: 25570 }
     );
 
     expect(process.args).toContain('127.0.0.1:25570:65000');
     expect(process.args).toContain('127.0.0.1:25565:25565');
     expect(process.args).toContain('linux/amd64');
+    expect(process.args[process.args.indexOf('--memory') + 1]).toBe('4096m');
     expect(process.args).toContain('/state:/state');
   });
 

@@ -6,7 +6,13 @@ import net.minecraft.client.gui.components.ChatComponent;
 import net.minecraft.client.gui.screens.Overlay;
 import net.minecraft.client.gui.screens.Screen;
 
-final class MinecraftAccess {
+public final class MinecraftAccess {
+	public static void clearHud(boolean white) {
+		float c = white ? 1 : 0;
+		var encoder = com.mojang.blaze3d.systems.RenderSystem.getDevice().createCommandEncoder();
+		encoder.clearColorTexture(mainRenderTarget(Minecraft.getInstance()).getColorTexture(), new org.joml.Vector4f(c, c, c, 1));
+		encoder.submit();
+	}
 	private MinecraftAccess() {
 	}
 

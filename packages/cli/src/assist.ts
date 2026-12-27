@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { silentAudioEnvironment } from '@mc-headless-debug/engine';
+import type { ProjectConfig } from '@mc-headless-debug/protocol';
 import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -37,6 +39,25 @@ export const assistSchema = z.strictObject({
 });
 type Options = z.output<typeof assistSchema>;
 
+export async function buildMod(project: ProjectConfig, artifacts: string) {
+  const [command, ...argv] = z.array(z.string().min(1)).min(1).parse(
+    project.runtime.options.buildCommand ?? [join(project.projectRoot, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew'), 'build'],
+  );
+  const dir = await mkdtemp(join(artifacts, 'build-'));
+  const log = join(dir, 'build.log');
+  const result = await exec(command!, argv, {
+    cwd: project.projectRoot,
+    env: { ...process.env, ...silentAudioEnvironment },
+    timeout: 900000,
+    maxBuffer: 16 * 1024 * 1024,
+  }).catch(async (error) => {
+    await writeFile(log, `${error.stdout ?? ''}\n${error.stderr ?? error.message}`);
+    throw new Error(`Build failed; client left running. See ${log}`);
+  });
+  await writeFile(log, `${result.stdout}\n${result.stderr}`);
+  return log;
+}
+
 async function refresh(options: Options) {
   const { session, target } = options;
   if (!session) throw new Error('Refresh requires --session');
@@ -59,29 +80,7 @@ async function refresh(options: Options) {
       'HotSwap requires debug: true and unchanged explicit mods paths. Use --restart for a full client restart.',
     );
   }
-  let log: string | undefined;
-  if (options.build) {
-    const [command, ...argv] = z
-      .array(z.string().min(1))
-      .min(1)
-      .parse(
-        args.buildCommand ?? [
-          join(project.projectRoot, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew'),
-          'build',
-        ],
-      );
-    const dir = await mkdtemp(join(instance.artifacts, 'build-'));
-    log = join(dir, 'build.log');
-    const result = await exec(command!, argv, {
-      cwd: project.projectRoot,
-      timeout: 900000,
-      maxBuffer: 16 * 1024 * 1024,
-    }).catch(async (error) => {
-      await writeFile(log!, `${error.stdout ?? ''}\n${error.stderr ?? error.message}`);
-      throw new Error(`Build failed; client left running. See ${log}`);
-    });
-    await writeFile(log, `${result.stdout}\n${result.stderr}`);
-  }
+  const log = options.build ? await buildMod(project, instance.artifacts) : undefined;
   if (Array.isArray(args.mods))
     for (const mod of args.mods) {
       const info = await stat(resolve(project.projectRoot, mod));

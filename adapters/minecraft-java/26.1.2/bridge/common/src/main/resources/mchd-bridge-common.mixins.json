@@ -15,6 +15,8 @@
     "MouseHandlerInvoker",
     "UtilClockMixin",
     "RenderClockMixin",
+    "HudVignetteMixin",
+    "GuiTraceMixin",
     "MinecraftMixin"
   ],
   "injectors": {

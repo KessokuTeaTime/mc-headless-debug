@@ -4,6 +4,7 @@ import com.sun.jdi.event.*;
 import com.sun.jdi.request.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.jar.JarFile;
@@ -152,6 +153,7 @@ public final class Jdi {
 
   record Archive(Path installed, Path built) {}
   static final List<Archive> archives = new ArrayList<>();
+  static Map<String, String> base;
   static Map<String, String> applied;
 
   static Map<String, String> fingerprint(boolean installed) throws Exception {
@@ -176,21 +178,55 @@ public final class Jdi {
     return entries;
   }
 
+  static String hash(Path path) throws Exception {
+    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+    byte[] buffer = new byte[65536];
+    try (var stream = Files.newInputStream(path)) {
+      for (int n; (n = stream.read(buffer)) != -1;) digest.update(buffer, 0, n);
+    }
+    return HexFormat.of().formatHex(digest.digest());
+  }
+
+  static boolean resourceApplied(String id, String file, String wanted) throws Exception {
+    int split = id.indexOf(':');
+    var archive = archives.get(Integer.parseInt(id.substring(0, split)));
+    Path root = archive.installed.getParent().getParent()
+      .resolve("resourcepacks").resolve("mchd-iteration").toAbsolutePath().normalize();
+    Path overlaid = root.resolve(file).normalize();
+    if (!overlaid.startsWith(root)) throw new IOException("Invalid resource path: " + file);
+    if (Objects.equals(wanted, base.get(id))) return !Files.exists(overlaid);
+    return wanted != null && Files.isRegularFile(overlaid) && wanted.equals(hash(overlaid));
+  }
+
   static String reload() throws Exception {
     if (archives.isEmpty()) throw new IllegalStateException("Reload requires explicit runtime.options.mods");
     if (hit != null || !specs.isEmpty() || !erm.stepRequests().isEmpty())
       throw new IllegalStateException("Clear breakpoints and resume before reloading");
-    if (applied == null) applied = fingerprint(true);
+    if (applied == null) {
+      base = fingerprint(true);
+      applied = base;
+    }
     var next = fingerprint(false);
-    if (!applied.keySet().equals(next.keySet())) throw new IllegalStateException("JAR entries changed; restart required");
     Map<ReferenceType, byte[]> changes = new LinkedHashMap<>();
-    var names = new StringJoiner(",", "[", "]");
-    for (var entry : next.entrySet()) {
-      String id = entry.getKey();
-      if (entry.getValue().equals(applied.get(id))) continue;
+    var names = new StringJoiner(",","[","]");
+    var ids = new TreeSet<String>();
+    ids.addAll(applied.keySet());
+    ids.addAll(next.keySet());
+    for (String id : ids) {
+      String wanted = next.get(id);
+      if (Objects.equals(wanted, applied.get(id))) continue;
       int split = id.indexOf(':');
       String file = id.substring(split + 1);
-      if (!file.endsWith(".class") || file.startsWith("META-INF/") || file.toLowerCase(Locale.ROOT).contains("mixin"))
+      if (file.startsWith("assets/")) {
+        String lower = file.toLowerCase(Locale.ROOT);
+        if (lower.contains("mixin") || lower.contains("refmap"))
+          throw new IllegalStateException(file + " changed; restart required");
+        if (!resourceApplied(id, file, wanted))
+          throw new IllegalStateException(file + " is not active in mchd-iteration; restart required");
+        continue;
+      }
+      if (wanted == null || applied.get(id) == null || !file.endsWith(".class") ||
+          file.startsWith("META-INF/") || file.toLowerCase(Locale.ROOT).contains("mixin"))
         throw new IllegalStateException(file + " changed; restart required");
       String name = file.substring(0, file.length() - 6).replace('/', '.');
       var types = vm.classesByName(name);
@@ -198,7 +234,7 @@ public final class Jdi {
       var archive = archives.get(Integer.parseInt(id.substring(0,split)));
       try (JarFile jar = new JarFile(archive.built.toFile()); var in = jar.getInputStream(jar.getJarEntry(file))) {
         var bytes = in.readAllBytes();
-        if (!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(entry.getValue()))
+        if (!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(wanted))
           throw new IOException("JAR changed during reload");
         if (changes.put(types.getFirst(),bytes) != null) throw new IOException("Duplicate class: " + name);
       }
@@ -208,8 +244,8 @@ public final class Jdi {
       if (!vm.canRedefineClasses()) throw new IllegalStateException("VM does not support HotSwap");
       // JDI either applies the entire batch or leaves the previous definitions intact.
       vm.redefineClasses(changes);
-      applied = next;
     }
+    applied = next;
     return "{\"paused\":false,\"breakpoints\":[],\"reloaded\":" + names + "}";
   }
 

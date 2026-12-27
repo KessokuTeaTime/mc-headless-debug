@@ -78,6 +78,33 @@ registerAudio(program);
 registerCause(program);
 program.command('serve').description('Run the private local investigation broker').option('--jvms <n>','JVM slots',Number,2).option('--containers <n>','container slots',Number,2).option('--memory-mi-b <n>','memory reservation budget in MiB',Number,8192).action(async ({jvms,containers,memoryMiB})=>serve({jvms,containers,memoryMiB}));
 program.command('service <request>').description('Send a JSON request to the local broker').action(async request=>console.log(JSON.stringify(await service(JSON.parse(request)),null,2)));
+const iterate = program.command('iterate').description('Reuse an isolated Docker game through mchd serve');
+for (const action of ['warm', 'run', 'stop', 'status'] as const) {
+  const command = iterate.command(action === 'run' ? 'run <scenario>' : action);
+  if (action !== 'status') command
+    .option('-c, --config <file>', 'configured project with prebuilt mods')
+    .option('--project <directory>', 'detect a Gradle project without writing into it');
+  if (action === 'run') command.option('--matrix <file>', 'expand YAML parameter axes and compare saved artifacts');
+  if (action === 'run') command.option('--row <number>', 'run one recorded row from a matrix report (1-based)', Number);
+  if (action === 'run') command.option('--reset <file>', 'keep the world open and run this reset scenario before each test');
+  if (action === 'run') command.option('--checkpoint <scopes>', 'restore player,inventory,region:x:y:z:width:height:depth before repeats');
+  if (action === 'warm' || action === 'run') command
+    .option('--loader <name>', 'fabric or neoforge with --project')
+    .option('--setup <file>', 'in-world scenario to prepare the clean save before testing')
+    .option('--build', 'run the trusted configured build before comparing JARs')
+    .option('--debug', 'enable JDI HotSwap on this client')
+    .option('--restart', 'discard the entire JVM and create a new baseline')
+    .option('--idle-seconds <seconds>', 'idle lifetime (default 300)', Number)
+    .option('--memory-mib <MiB>', 'Docker memory cap and service reservation (default 4096)', Number);
+  command.action(async (...args) => {
+    const scenario = action === 'run' ? args[0] : undefined;
+    const { memoryMib, ...options } = command.opts();
+    const result = await service({ action: 'iterate', request: { action, scenario, memoryMiB: memoryMib, ...options } });
+    console.log(JSON.stringify(result, null, 2));
+    if (result && typeof result === 'object' && 'passed' in result && !result.passed) process.exitCode = 1;
+  });
+}
+
 program.command('inquire <file>').description('Plan or run a bounded investigation from a trusted YAML file')
   .option('--run','execute the selected strategies')
   .action(async(file,{run})=>{

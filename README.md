@@ -7,8 +7,8 @@
 Use Node.js 24+ with npm. For the latest stable CLI, download the `.tgz` and its `.sha256` file from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest). Agents can use the [Skill](#agent-installation) without a global installation. Run these commands with the downloaded version's filename:
 
 ```bash
-shasum -a 256 -c mc-headless-debug-0.1.1.tgz.sha256
-npm install -g --offline --ignore-scripts ./mc-headless-debug-0.1.1.tgz
+shasum -a 256 -c mc-headless-debug-0.2.0.tgz.sha256
+npm install -g --offline --ignore-scripts ./mc-headless-debug-0.2.0.tgz
 mchd --help
 ```
 
@@ -38,6 +38,88 @@ For source-only projects, `mchd probe ../my-mod --build` runs `gradlew --no-daem
 The result gives `workspace`, `config`, preflight `checks` and, when launched, the regression `report` and `rows`. The game session is removed even on assertion failure. Replay staged JARs with `mchd smoke -c <config>`; re-probe to pick up changes. `--prepare-only` stages a reusable external config without launching. `--debug` and `--audio` enable JVM debugging and silent audio capture. Runs occupy separate `run-*` directories under `~/.mchd/probes` or `--output <parent>`. Remove an unused run directory to reclaim its evidence and staged JARs. Sibling runs share `<parent>/cache` unless `MCHD_CACHE_DIR` is set. Keep outputs and caches outside the source tree.
 
 For a project-owned configuration instead, run `mchd init --detect --backend docker`, then `mchd smoke`. Use `mchd doctor --json` for preflight alone. For [JVM debugging](#jvm-source-debugger), set `JAVA_HOME` to a full host JDK 21+ with `jdk.jdi`. Docker provides the game's own Java runtime. See [agent installation](#agent-installation) for MCP setup.
+
+## Fast iteration
+
+For repeated singleplayer tests, start `mchd serve` in a separate terminal under the same user. Run these commands in a trusted project with a built mod JAR:
+
+```bash
+mchd iterate warm --project .
+mchd iterate run checks/hotbar.yaml --project .
+# Rebuild the mod, then run the same test again.
+mchd iterate run checks/hotbar.yaml --project .
+mchd iterate status
+mchd iterate stop --project .
+```
+
+`warm` starts a Docker client, creates a creative world (seed 1), saves it and keeps the JVM at the title screen. `run` also works cold. Supply **in-world** scenario steps, not `world.create` or `runtime.stop`. Each run opens a private copy of the baseline, then disconnects. An optional `--setup setup.yaml` prepares the baseline before saving. Repeat the same `--setup`, `--debug` and loader options on each call. Scenario and setup paths are relative to the caller. Use `--loader fabric` or `--loader neoforge` for dual-loader detection. `--project` reads prebuilt JARs without writing into the project; keep `MCHD_SERVICE_DIR` and `MCHD_CACHE_DIR` outside that directory.
+
+Alternatively use `-c mchd.config.yaml` instead of `--project` with explicit `runtime.options.mods` or a bridge-only configuration. Only configured projects allow `--build` (runs the trusted build command or Gradle in that project). `--debug` needs a host JDK with JDI. The broker's environment supplies Java, Docker and cache settings.
+
+Unchanged clients reuse the JVM. Compatible client assets use a resource pack overlay. With debugging enabled, loaded method bodies use JDI HotSwap. Mixins, metadata, unsupported or mixed deltas, failed reloads and changes affecting a custom setup cause a full restart. Use `--restart` for changes outside tracked JARs. A save reset restores world and player data, **not arbitrary static mod state or global preferences**. Scenarios that change window size, GUI scale, execution clocks or start manual recording retire the client. Use disposable `smoke` for clean-process acceptance.
+
+`report` points to per-run evidence. `refresh`, `reason`, `reused` and `retained` distinguish reuse from fallback. `timings` separates build, refresh, shutdown, launch, world preparation, restore, scenario, disconnect and total wall time. `startupAvoidedMs` is the retained client's original startup cost, not net savings. Compare `totalMs` on identical cold and warm runs.
+
+Idle clients count against `serve` JVM, container and memory budgets. `--memory-mib` sets a Docker RAM cap and reservation (4096 MiB by default). Stop before resizing. `--idle-seconds` defaults to 300. The broker rejects overlapping runs on the same project or over-budget launches, and stops idle clients on expiry or orderly shutdown. MCP: `minecraft_iterate` with `action: warm | run | status | stop`, `project` or `config`, and `scenario` for run. Allow for a cold launch on the first call.
+
+### Inspecting GUI draw calls
+
+`mchd call gui.trace` records the next GUI pass. Use an assertion in an in-world scenario to verify a visible hotbar submission without decoding a screenshot:
+
+```yaml
+- call: gui.trace
+  with: {item: 'minecraft:diamond', count: 2, screenshot: true}
+  saveAs: diamond
+  assert: {path: found, equals: true}
+```
+
+`screenshot: true` saves `diamond.trace.png` from the same render pass alongside `diamond.json`. Use `contains` for text, `texture` for sprites, `mixinMod` for the injecting mod, or omit filters to inspect layout. GUI units are not framebuffer pixels. A submission may be clipped or covered. On 1.21.1 Fabric set `runtime.options.debugMappings` to a local Tiny v2 file with `intermediary` and `named` namespaces. A single layered mapping in the local Gradle Loom cache is detected automatically; without it runtime names remain usable.
+
+### Isolating HUD changes
+
+In a managed scenario use `screenshot.capture` with `saveAs` and the following options. Coordinates are framebuffer pixels from the top left; omit `region` for the full image.
+
+```yaml
+- call: screenshot.capture
+  saveAs: hotbar
+  with:
+    layer: hud
+    region: {x: 200, y: 400, width: 454, height: 80}
+    samples: 3
+    stableFrames: 2
+    maxSamples: 12
+    tolerance: 2
+```
+
+`hud` replaces the world with black and white on two successive GUI passes and estimates straight RGBA. Use an isolated client: those frames are visible in the game. Moving UI, inverse blending and shaders can distort alpha. This captures the GUI pass including menus, not world-space overlays. `frame` keeps the ordinary background. Use sequential steps on one client. `samples` learns moving pixels, then `stableFrames` requires consecutive matching frames outside that mask within the per-channel tolerance. Both default to one. Timeout or an entirely dynamic crop fails the step. The saved PNG remains unmasked. Matrix analysis ignores motion detected on either side, reports opacity changes and the 32 largest connected change regions in crop coordinates. Raw hashes still include movement.
+
+### Parameter matrices
+
+Run `mchd iterate run test.yaml --matrix axes.yaml --checkpoint inventory` or pass `matrix: "axes.yaml"` to `minecraft_iterate`. The axes file contains, for example:
+
+```yaml
+matrix:
+  item: [diamond, stick]
+  count: [1, 2]
+```
+
+In the scenario use `with: {command: 'give @s ${item} ${count}'}` on `command.execute`. A whole value like `'${count}'` preserves its scalar type. Use trusted inputs: strings are inserted literally, not command-escaped. Up to 16 distinct axes and 128 combinations run in declaration order, last axis fastest. `--build` and `--restart` apply once. Without checkpoints or reset each row uses a clean save.
+
+Use `saveAs` on observations and `screenshot.capture` to retain evidence. Each row has its own directory and report. `changed` lists JSON and PNG byte differences from the first passing row, not assertion failures. Assertions continue to the next case from a clean save; operational errors stop the batch and report skipped cases. Any failure yields a nonzero exit.
+
+The report links `analysis.json` with JSON Pointer edits, changed pixel counts, bounding boxes and red pixel masks. The reference is the first passing row, or the first row with saved output if all fail. Each `sheet-*.png` follows row order left to right, then top to bottom; blank cells indicate missing captures. `associations` ranks parameter values by excess failure rate over other values on that axis. Counts exclude skipped rows and describe correlations, not causes.
+
+Replay a single recorded combination with `mchd iterate run path/to/report.json --row 2` (MCP: `scenario` is the report path, `row` is 1-based). Keep the report directory together: it contains the expanded scenarios and setup/reset snapshots. Use only trusted reports. Supply the project or config and runtime flags as usual; replay uses the current build, not a frozen JVM.
+
+### Same-world iteration
+
+`mchd iterate run test.yaml --checkpoint player,inventory,region:0:64:0:8:4:8` captures selected state after loading the clean save and restores it before each repeat. MCP `minecraft_iterate` takes the same `checkpoint` string. Choose any subset, at most one loaded region (minimum corner followed by dimensions 1–16). Use `--setup` to prepare it. Omit `--checkpoint` to return to save isolation. Do not combine with `--reset`.
+
+`player` covers position, view, velocity, health, hunger and saturation; `inventory` covers items and selected slot. A region uses vanilla structures, including air and block entities. Restoration discards non-player entities intersecting the box and recreates saved entities with new IDs. Use enclosed, disposable fixtures: entities that leave the box are not reclaimed. Scheduled ticks, time, effects, mod state and random events are not rolled back. Keep the screen closed and the player alive, alone and unmounted.
+
+`mchd iterate run checks/test.yaml --project . --reset checks/reset.yaml` runs the reset scenario before every test, including the first. Successful runs keep the world ticking. `worldReused` and `timings.resetMs` distinguish this from save restoration. MCP `minecraft_iterate` accepts the same `reset` path. Changing or omitting reset returns to the clean save. A failed reset aborts the test and retires the client.
+
+Only use this mode for controlled fixtures. Explicitly restore and assert all relevant state (position, inventory, blocks, tagged entities and time) in the reset scenario. Other changes, including random ticks and mod state, persist. Omit `--reset` for ordinary save isolation.
 
 ## Current status
 
@@ -573,7 +655,7 @@ By default use runtime class and method names. Optionally set `runtime.options.d
 
 ## Agent installation
 
-Extract the online Skill or the portable `minecraft-headless-debug-0.1.1.tar.gz` from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest) into the agent's skills directory, outside the mod. Set `SKILL` to the absolute path of the extracted `minecraft-headless-debug` directory. From a trusted mod project:
+Extract the online Skill or the portable `minecraft-headless-debug-0.2.0.tar.gz` from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest) into the agent's skills directory, outside the mod. Set `SKILL` to the absolute path of the extracted `minecraft-headless-debug` directory. From a trusted mod project:
 
 ```bash
 node "$SKILL/scripts/bootstrap.mjs" --help

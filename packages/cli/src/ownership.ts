@@ -9,7 +9,7 @@ export type InputOwnerState = 'agent' | 'human' | 'refresh';
 
 const LEASE_MS = 5_000;
 const LOCK_STALE_MS = 30_000;
-export const ACTION_METHOD = /^(?:gui\.(?:click|hover|scale|open|key|type)|input\.(?:dispatch|burst)|clock\.(?:freeze|advance|rate|break|clear|resume|capture)|window\.resize|chat\.send|player\.(?:configure|input|useBlock)|server\.command|command\.execute|entity\.(?:spawn|remove|configure)|execution\.(?:pause|resume|step|break|clear)|world\.(?:create|open|configure|publish))$/;
+export const ACTION_METHOD = /^(?:gui\.(?:click|hover|scale|open|key|type)|input\.(?:dispatch|burst)|clock\.(?:freeze|advance|rate|break|clear|resume|capture)|window\.resize|chat\.send|player\.(?:configure|input|useBlock)|server\.command|command\.execute|entity\.(?:spawn|remove|configure)|execution\.(?:pause|resume|step|break|clear)|world\.(?:create|open|leave|checkpoint|configure|publish)|resources\.reload)$/;
 
 type ReleaseEvent =
   | { type: 'key'; key: number; scancode: number; action: 'release'; modifiers: number; delayTicks: number }

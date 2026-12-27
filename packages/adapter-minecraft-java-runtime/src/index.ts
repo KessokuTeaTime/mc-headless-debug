@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import {
   access,
@@ -62,6 +63,8 @@ export const MINECRAFT_CAPABILITIES = [
   'clock.capture',
   'world.create',
   'world.open',
+  'world.leave',
+  'resources.reload',
   'world.configure',
   'world.publish',
   'world.inspect',
@@ -79,6 +82,7 @@ export const MINECRAFT_CAPABILITIES = [
   'entity.configure',
   'entity.remove',
   'gui.inspect',
+  'gui.trace',
   'gui.observe',
   'gui.hover',
   'gui.scale',
@@ -120,6 +124,7 @@ export interface MinecraftAdapterSpec {
 }
 
 interface AdapterOptions extends BackendOptions {
+  debugMappings?: string;
   cacheDirectory?: string;
   build?: boolean;
   bridgeOnly?: boolean;
@@ -218,6 +223,14 @@ async function prepare(
   ]);
 
   await configureClientOptions(gameDirectory, options);
+  if (spec.gameVersion === '1.21.1' && loader.id === 'fabric') {
+    const target = join(gameDirectory, 'mchd-trace.tiny');
+    await rm(target, { force: true });
+    const source = options.debugMappings
+      ? resolve(context.projectRoot, options.debugMappings)
+      : await localLoomMappings(spec.gameVersion);
+    if (source) await copyFile(source, target, constants.COPYFILE_EXCL);
+  }
 
   if (!options.bridgeOnly && options.build !== false && !options.mods) {
     const command = options.buildCommand
@@ -669,6 +682,18 @@ async function run(
       }
     });
   });
+}
+
+async function localLoomMappings(version: string) {
+  const home = process.env.GRADLE_USER_HOME || join(homedir(), '.gradle');
+  const root = join(home, 'caches', 'fabric-loom', version);
+  if (!await exists(root)) return;
+  const prefix = `loom.mappings.${version.replaceAll('.', '_')}.layered+`;
+  const entries = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory() && entry.name.startsWith(prefix));
+  // Never guess between different mapping layers for the same game.
+  if (entries.length !== 1) return;
+  const file = join(root, entries[0]!.name, 'mappings.tiny');
+  if (await exists(file)) return file;
 }
 
 async function exists(path: string): Promise<boolean> {

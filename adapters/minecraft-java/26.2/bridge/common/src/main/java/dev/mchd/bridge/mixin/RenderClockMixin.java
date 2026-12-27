@@ -10,6 +10,27 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(GameRenderer.class)
 public abstract class RenderClockMixin {
+	@Inject(method = "extract", at = @At("HEAD"))
+	private void mchd$traceBegin(CallbackInfo callback) {
+		dev.mchd.bridge.GuiTrace.begin();
+	}
+
+	@Inject(method = "extract", at = @At("RETURN"))
+	private void mchd$traceEnd(CallbackInfo callback) {
+		dev.mchd.bridge.GuiTrace.end();
+	}
+
+	@Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render"))
+	private void mchd$matte(CallbackInfo callback) {
+		dev.mchd.bridge.HudMatte.begin(dev.mchd.bridge.MinecraftAccess::clearHud);
+	}
+
+	@Inject(method = "render", at = @At("RETURN"))
+	private void mchd$readback(CallbackInfo callback) {
+		dev.mchd.bridge.HudMatte.end();
+		dev.mchd.bridge.GuiTrace.rendered();
+	}
+
 	@Inject(method = {"extract", "render"}, at = @At("HEAD"))
 	private void mchd$begin(CallbackInfo callback) {
 		VirtualClock.enterFrame();

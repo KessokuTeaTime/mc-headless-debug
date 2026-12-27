@@ -62,7 +62,7 @@ async function rejectSymlinks(root: string, target: string): Promise<void> {
   }
 }
 
-function canvas(source: PNG, width: number, height: number): PNG {
+export function canvas(source: PNG, width: number, height: number): PNG {
   if (source.width === width && source.height === height) return source;
   const result = new PNG({ width, height });
   PNG.bitblt(source, result, 0, 0, source.width, source.height, 0, 0);

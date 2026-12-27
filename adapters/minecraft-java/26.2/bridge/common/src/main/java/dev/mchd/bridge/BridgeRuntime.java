@@ -51,6 +51,7 @@ import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -64,6 +65,23 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 final class BridgeRuntime {
+    static boolean checkpointScreenOpen(Minecraft game) { return MinecraftAccess.screen(game) != null; }
+    private final WorldCheckpoint checkpoint = new WorldCheckpoint();
+
+    static int checkpointSlot(ServerPlayer player) {
+        return player.getInventory().getSelectedSlot();
+    }
+
+    static void restoreSlot(ServerPlayer player, int slot) {
+        player.getInventory().setSelectedSlot(slot);
+        player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket(slot));
+    }
+
+    static void captureRegion(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate template,
+            net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos origin, net.minecraft.core.Vec3i size) {
+        template.fillFromWorld(level, origin, size, true, List.of());
+    }
+
 	private static final Pattern SAFE_SCREENSHOT_NAME =
 			Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]*");
 	private static final Pattern SAFE_ENTITY_TYPE =
@@ -93,6 +111,8 @@ final class BridgeRuntime {
 	private long stopAtTick = -1;
 	private @Nullable WorldCreation worldCreation;
 	private boolean worldOpening;
+	private boolean worldLeaving;
+	private volatile boolean resourcesReloading;
 
 	CompletableFuture<JsonElement> dispatch(
 			String adapterId,
@@ -235,6 +255,9 @@ final class BridgeRuntime {
 			case "block.inspect" -> this.inspectBlock(minecraft, call);
 			case "world.create" -> this.createWorld(minecraft, call);
 			case "world.open" -> this.openWorld(minecraft, call);
+			case "world.leave" -> this.leaveWorld(minecraft, call);
+			case "world.checkpoint" -> checkpoint.handle(minecraft, call.params, call.result);
+			case "resources.reload" -> this.reloadResources(minecraft, call);
 			case "world.configure" -> this.configureWorld(minecraft, call);
 			case "world.publish" -> this.publishWorld(minecraft, call);
 			case "command.execute" -> this.executeCommand(
@@ -255,6 +278,7 @@ final class BridgeRuntime {
 			case "entity.configure" -> this.configureEntity(minecraft, call);
 			case "entity.remove" -> this.removeEntity(minecraft, call);
 			case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft));
+			case "gui.trace" -> GuiTrace.request(call.params, call.result);
 			case "gui.observe" -> this.observeGui(call);
 			case "gui.open" -> call.result.complete(this.openGui(minecraft, call.params));
 			case "gui.click" -> call.result.complete(this.clickGui(minecraft, call.params));
@@ -595,6 +619,95 @@ final class BridgeRuntime {
 		response.addProperty("executed", 1);
 		response.addProperty("result", port);
 		call.result.complete(response);
+	}
+
+	private void leaveWorld(Minecraft minecraft, PendingCall call) {
+		if (this.worldLeaving) {
+			throw new BridgeRpcException(-32011, "World disconnect is already in progress");
+		}
+		if (this.resourcesReloading || MinecraftAccess.overlay(minecraft) != null) {
+			throw new BridgeRpcException(-32040, "Wait for resource loading to finish before leaving the world");
+		}
+		if (this.worldCreation != null || this.worldOpening) {
+			throw new BridgeRpcException(-32011, "Wait for world loading to finish before leaving it");
+		}
+		if (minecraft.getSingleplayerServer() == null || minecraft.level == null) {
+			throw new BridgeRpcException(-32012, "No integrated world is open");
+		}
+		if (this.burst != null && !this.burst.done()) {
+			throw new BridgeRpcException(-32040, "Finish the active frame capture before leaving the world");
+		}
+
+		this.worldLeaving = true;
+		try {
+			this.clearInputForWorldLeave(minecraft);
+			// Vanilla waits for the integrated server to save and fully shut down before returning.
+			minecraft.disconnect(new TitleScreen(), false);
+		} finally {
+			this.worldLeaving = false;
+		}
+		if (!this.menuReady(minecraft)) {
+			throw new BridgeRpcException(-32012, "World disconnected without reaching a safe title menu");
+		}
+		call.result.complete(ok());
+	}
+
+	private void clearInputForWorldLeave(Minecraft minecraft) {
+		for (InputSequence sequence : this.inputSequences) {
+			sequence.result.completeExceptionally(new BridgeRpcException(
+					-32040,
+					"Input sequence cancelled because the world is leaving"
+			));
+		}
+		this.inputSequences.clear();
+		this.scheduledActions.clear();
+		KeyMapping.releaseAll();
+		if (minecraft.mouseHandler.isLeftPressed()) releaseMouseButton(minecraft, 0);
+		if (minecraft.mouseHandler.isRightPressed()) releaseMouseButton(minecraft, 1);
+		if (minecraft.mouseHandler.isMiddlePressed()) releaseMouseButton(minecraft, 2);
+		minecraft.mouseHandler.releaseMouse();
+	}
+
+	private static void releaseMouseButton(Minecraft minecraft, int button) {
+		JsonObject event = new JsonObject();
+		event.addProperty("type", "mouseButton");
+		event.addProperty("button", button);
+		event.addProperty("action", "release");
+		dispatchInputEvent(minecraft, event);
+	}
+
+	private void reloadResources(Minecraft minecraft, PendingCall call) {
+		if (this.resourcesReloading) {
+			throw new BridgeRpcException(-32040, "A resource reload is already in progress");
+		}
+		if (this.worldLeaving) {
+			throw new BridgeRpcException(-32040, "Wait for world disconnect to finish before reloading resources");
+		}
+		if (!this.execution.allowFrame() || (this.burst != null && !this.burst.done())) {
+			throw new BridgeRpcException(-32040, "Resume rendering and finish frame capture before reloading resources");
+		}
+		if (MinecraftAccess.overlay(minecraft) != null) {
+			throw new BridgeRpcException(-32040, "Wait for the current loading overlay before reloading resources");
+		}
+		this.resourcesReloading = true;
+		try {
+			IterationResources.reload(minecraft).whenComplete((unused, error) -> {
+				this.resourcesReloading = false;
+				if (call.result.isCancelled()) return;
+				if (error == null) call.result.complete(ok());
+				else call.result.completeExceptionally(
+						error instanceof java.util.concurrent.CompletionException && error.getCause() != null
+								? error.getCause()
+								: error
+				);
+			});
+		} catch (IOException error) {
+			this.resourcesReloading = false;
+			throw new BridgeRpcException(-32050, "Could not prepare iteration resource pack: " + error.getMessage());
+		} catch (RuntimeException error) {
+			this.resourcesReloading = false;
+			throw error;
+		}
 	}
 
 	private void controlPlayer(Minecraft minecraft, PendingCall call) {
@@ -1250,6 +1363,11 @@ final class BridgeRuntime {
 	private void captureScreenshot(Minecraft minecraft, PendingCall call) {
 		String name = requiredString(call.params, "name");
 		validateScreenshotName(name);
+		if (call.params.has("matte")) {
+			HudMatte.request(requiredString(call.params, "matte"), () -> this.saveScreenshot(minecraft, name,
+				call.result::complete, call.result::completeExceptionally), call.result);
+			return;
+		}
 		this.saveScreenshot(
 				minecraft,
 				name,
@@ -1304,7 +1422,7 @@ final class BridgeRuntime {
 		String condition = requiredString(call.params, "condition");
 		Predicate<Minecraft> predicate = switch (condition) {
 			case "gameReady" -> BridgeRuntime::gameReady;
-			case "menuReady" -> BridgeRuntime::menuReady;
+			case "menuReady" -> this::menuReady;
 			case "worldLoaded" -> BridgeRuntime::worldLoaded;
 			case "worldReady" -> BridgeRuntime::worldReady;
 			case "screen" -> {
@@ -1432,8 +1550,9 @@ final class BridgeRuntime {
 		return minecraft.isGameLoadFinished() && MinecraftAccess.overlay(minecraft) == null;
 	}
 
-	private static boolean menuReady(Minecraft minecraft) {
-		return gameReady(minecraft)
+	private boolean menuReady(Minecraft minecraft) {
+		return !this.worldLeaving
+				&& gameReady(minecraft)
 				&& minecraft.level == null
 				&& minecraft.player == null
 				&& MinecraftAccess.screen(minecraft) != null

@@ -3,6 +3,7 @@ import { basename, resolve } from 'node:path';
 import { z } from 'zod';
 import { rejectSymlinkPath } from './sessions.js';
 import { persistAudio } from './audio-artifact.js';
+import { captureLayer } from './hud-capture.js';
 import { inquiry } from './inquiry-budget.js';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import {
@@ -56,6 +57,8 @@ export function valueAtPath(result: unknown, path: PathSegment[]): unknown {
   return value;
 }
 
+export class ScenarioAssertionError extends Error {}
+
 function assertResult(
   assertion: ScenarioAssertion,
   path: PathSegment[],
@@ -65,7 +68,7 @@ function assertResult(
   const actual = valueAtPath(result, path);
   if (!isDeepStrictEqual(actual, assertion.equals)) {
     const location = assertion.path === undefined ? 'result' : `result.${assertion.path}`;
-    throw new Error(
+    throw new ScenarioAssertionError(
       `Scenario assertion failed for ${label} at ${location}: expected ` +
         `${inspect(assertion.equals, { depth: 8 })}, received ${inspect(actual, { depth: 8 })}`,
     );
@@ -152,20 +155,29 @@ export async function executeCall(
     const { text, slot, ...rest } = params;
     params = { ...rest, ref: matches[0].ref };
   }
-  let result = await client.call(step.call, params, step.timeoutMs);
+  const sampled = step.call === 'screenshot.capture' && ['layer', 'region', 'samples', 'stableFrames'].some(key => key in params);
+  if (sampled && !step.saveAs) throw new Error('Sampled captures require saveAs');
+  if (sampled) {
+    await rejectSymlinkPath(outputDirectory, resolve(outputDirectory, `${step.saveAs}.png`));
+    await rejectSymlinkPath(outputDirectory, resolve(outputDirectory, `${step.saveAs}.png.motion`));
+  }
+  let result = sampled
+    ? await captureLayer(client, params, resolve(outputDirectory, `${step.saveAs}.png`), step.timeoutMs)
+    : await client.call(step.call, params, step.timeoutMs);
   if (step.saveAs && (step.call === 'audio.record' || step.call === 'audio.stop') && client.managedGame) {
     result = await persistAudio(result, client.managedGame, outputDirectory, step.saveAs);
   }
   if (step.saveAs !== undefined) {
     let saved = result;
-    if (step.call === 'screenshot.capture' && client.managedScreenshots) {
+    const traceImage = step.call === 'gui.trace' && params.screenshot === true;
+    if (!sampled && (step.call === 'screenshot.capture' || traceImage) && client.managedScreenshots) {
       // The worker's game directory is removed on disposable session cleanup.
       // Rebase guest paths on the known instance rather than trusting the RPC path.
       const capture = z.looseObject({ path: z.string() }).parse(result);
       const name = basename(capture.path);
       if (!name.endsWith('.png')) throw new Error('Expected a PNG screenshot');
       const source = resolve(client.managedScreenshots, name);
-      const path = resolve(outputDirectory, `${step.saveAs}.png`);
+      const path = resolve(outputDirectory, `${step.saveAs}${traceImage ? '.trace' : ''}.png`);
       await rejectSymlinkPath(client.managedScreenshots, source);
       await rejectSymlinkPath(outputDirectory, path);
       await copyFile(source, path);
@@ -177,6 +189,10 @@ export async function executeCall(
     assertResult(step.assert, assertionPath!, result, step.name ?? step.call);
   }
   return result;
+}
+
+export function scenarioOutput(artifacts: string, name: string) {
+  return resolve(artifacts, name.replaceAll(/[^a-z0-9-]+/gi, '-') || 'scenario');
 }
 
 export async function runScenario(
@@ -194,8 +210,7 @@ export async function runScenario(
     }
   }
   const targets = await resolvedClients(parsed, client, resolveTarget);
-  const directoryName = parsed.name.replaceAll(/[^a-z0-9-]+/gi, '-') || 'scenario';
-  const outputDirectory = resolve(artifacts, directoryName);
+  const outputDirectory = scenarioOutput(artifacts, parsed.name);
   await mkdir(outputDirectory, { recursive: true });
 
   for (const [index, step] of parsed.steps.entries()) {

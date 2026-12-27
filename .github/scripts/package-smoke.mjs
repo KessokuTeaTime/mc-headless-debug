@@ -146,6 +146,7 @@ try {
     'minecraft_smoke',
     'minecraft_focus',
     'minecraft_service',
+    'minecraft_iterate',
     'minecraft_session',
     'minecraft_environment',
     'minecraft_burst',

@@ -11,6 +11,7 @@ const DOCKER_PROXY_PORT = 65000;
 export interface BackendOptions {
   distribution?: string;
   dockerImage?: string;
+  containerMemoryMiB?: number;
   dockerPlatform?: string;
   java?: string;
   javaVersion?: number;
@@ -104,6 +105,11 @@ function nativeBackend(actions: boolean): HostBackend {
   };
 }
 
+function memoryArgs({ containerMemoryMiB: limit }: BackendOptions) {
+  if (limit === undefined) return [];
+  if (!Number.isSafeInteger(limit) || limit < 512) throw new Error('containerMemoryMiB must be an integer of at least 512');
+  return ['--memory', `${limit}m`];
+}
 function dockerBackend(requireMacOs: boolean): HostBackend {
   return {
     id: requireMacOs ? 'macos' : 'docker',
@@ -148,6 +154,7 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
       await run('docker', [
         'run', '--rm',
         ...dockerPlatformArgs(options),
+        ...memoryArgs(options),
         '--entrypoint', 'java',
         '--volume', `${dirname(context.runtimeDirectory)}:${dirname(context.runtimeDirectory)}`,
         '--workdir', cwd,
@@ -171,6 +178,7 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
         args: [
           'run', '--rm', '--init',
           ...dockerPlatformArgs(options),
+          ...memoryArgs(options),
           '--name', containerName,
           ...(options.sessionNetwork ? ['--network', options.sessionNetwork] : []),
           '--publish', `127.0.0.1:${context.port}:${DOCKER_PROXY_PORT}`,
