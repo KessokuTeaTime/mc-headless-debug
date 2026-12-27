@@ -204,7 +204,10 @@ async function bundle(packed, versions, tools) {
   const manifest = {
     name, version, engines, type: 'module', license: 'GPL-3.0-only',
     description: 'Isolated Minecraft Java debugging for developers and coding agents',
-    repository: 'github:KessokuTeaTime/mc-headless-debug',
+    repository: { type: 'git', url: 'git+https://github.com/KessokuTeaTime/mc-headless-debug.git' },
+    homepage: 'https://github.com/KessokuTeaTime/mc-headless-debug#readme',
+    bugs: { url: 'https://github.com/KessokuTeaTime/mc-headless-debug/issues' },
+    keywords: ['minecraft', 'fabric', 'neoforge', 'debugging', 'mcp'],
     bin, files: ['bin'], dependencies, bundleDependencies: Object.keys(dependencies),
   };
   await writeFile(join(consumerDirectory, 'package.json'), JSON.stringify(manifest, null, 2));
@@ -227,6 +230,7 @@ async function bundle(packed, versions, tools) {
   const modules = join(windows ? prefix : join(prefix, 'lib'), 'node_modules', name, 'node_modules', '@mc-headless-debug');
   const invoke = (...args) => capture(cli, args, { cwd: project });
   assert.equal((await invoke('--version')).trim(), version);
+  assert.match(await invoke(), /mchd onboard/);
   assert.equal(await invoke('skill'), await readFile(join(repositoryRoot, 'skills/minecraft-headless-debug/SKILL.md'), 'utf8'));
   const adapters = (await invoke('adapter', 'list', '--bundled')).trim().split('\n').map(line => line.split('\t')[0]);
   for (const game of versions) {
@@ -283,6 +287,16 @@ async function checkBootstrap(portable, skill, project, binaries, digest, versio
   const home = join(root, 'tools');
   const env = { ...process.env, MCHD_AGENT_HOME: home };
   const ensure = async (...args) => JSON.parse(await capture(process.execPath, [script, '--ensure', '--offline', ...args], { cwd: project, env }));
+  const bootstrap = (...args) => capture(process.execPath, [script, ...args], { cwd: project, env });
+  const help = await bootstrap('--help');
+  assert.match(help, /-- onboard .* --run/);
+  assert.equal(await bootstrap('-h'), help);
+  assert.equal((await bootstrap('--version')).trim(), version);
+  assert.equal((await bootstrap('-V')).trim(), version);
+  await assert.rejects(bootstrap('--run'), /Pass CLI arguments after --/);
+  await assert.rejects(bootstrap('--ensure', '--', 'mcp'), /Remove it/);
+  await assert.rejects(bootstrap('--archive', join(root, 'missing.tgz')), /--sha256 HEX/);
+  await assert.rejects(access(home), { code: 'ENOENT' });
   const pathTool = await capture(process.execPath, [script, '--ensure', '--offline'], {
     cwd: project, env: { ...env, PATH: `${binaries}${delimiter}${env.PATH}` },
   });
@@ -291,6 +305,9 @@ async function checkBootstrap(portable, skill, project, binaries, digest, versio
   const installed = await ensure('--sha256', digest);
   assert.equal(installed.version, version);
   assert.equal(installed.source, 'installed');
+  assert.match(await bootstrap('--offline', '--', '--help'), /mchd onboard/);
+  assert.match(await bootstrap('--offline', '--', 'onboard', '--help'), /--bridge-only/);
+  assert.equal((await bootstrap('--offline', '--version', version, '--', '--version')).trim(), version);
   assert.deepEqual((await ensure()).args, installed.args);
   await assert.rejects(ensure('--update', '--sha256', '0'.repeat(64)), /SHA-256 mismatch/);
   assert.deepEqual((await ensure()).args, installed.args);

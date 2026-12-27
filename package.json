@@ -1,6 +1,6 @@
 {
   "name": "mc-headless-debug",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.15.1",
@@ -10,6 +10,7 @@
   "scripts": {
     "release:version": "node .github/scripts/release.mjs bump",
     "release:stage": "node .github/scripts/release.mjs stage",
+    "release:npm": "node .github/scripts/npm-release.mjs",
     "build": "pnpm --recursive build",
     "build:bridges": "pnpm --filter @mc-headless-debug/adapter-minecraft-java-1.21.1 --filter @mc-headless-debug/adapter-minecraft-java-26.1.2 --filter @mc-headless-debug/adapter-minecraft-java-26.2 --filter @mc-headless-debug/adapter-minecraft-java-26.3 run build:bridge",
     "check": "pnpm --recursive check",

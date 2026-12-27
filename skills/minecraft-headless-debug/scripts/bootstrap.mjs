@@ -10,12 +10,32 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 
 // The Skill and the distribution are versioned together. Never install a floating latest.
-const pinned = '0.1.0';
+const pinned = '0.1.1';
 const home = resolve(process.env.MCHD_AGENT_HOME || join(homedir(), '.mchd', 'tools'));
 const windows = process.platform === 'win32';
 const packageName = 'mc-headless-debug';
-const releaseApi = 'https://api.github.com/repos/KessokuTeaTime/mc-headless-debug/releases/tags';
+const repository = 'KessokuTeaTime/mc-headless-debug';
 const maxBytes = 64 * 1024 * 1024;
+
+const help = `Usage: node bootstrap.mjs [options] [-- <mchd command> [args...]]
+
+Prepare mchd ${pinned} privately, then run onboard in the current project.
+Preflight does not launch Minecraft. Requires Node.js 24+ with npm.
+
+  -h, --help         Show this help without installing or downloading
+  -V, --version      Print the Skill's pinned version without installing
+  --version X.Y.Z    Select a different version for this invocation
+  --ensure           Print JSON command and args without running mchd
+  --offline          Forbid installer downloads (not game downloads)
+  --archive PATH|URL Use a local .tgz with .sha256 sidecar or an HTTPS URL
+  --sha256 HEX       Supply the trusted installer digest (required for URLs)
+  --update           Reinstall the selected version, even if already healthy
+
+Set MCHD_AGENT_HOME to override ~/.mchd/tools. Pass CLI options after --:
+  node bootstrap.mjs -- onboard ../my-mod --loader fabric
+  node bootstrap.mjs -- onboard ../my-mod --loader fabric --run
+  node bootstrap.mjs -- mcp
+  node bootstrap.mjs -- --help`;
 
 function healthy(tool, version) {
   try {
@@ -35,7 +55,12 @@ function privateTool(root) {
 }
 
 async function download(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  } catch (error) {
+    throw new Error(`Could not reach ${new URL(url).host} (${error.cause?.code ?? error.name}). Use the portable Skill with --offline or a local --archive.`, { cause: error });
+  }
   if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}. Use a trusted offline Skill or --archive.`);
   if (response.url.startsWith('http:') && !url.startsWith('http:')) throw new Error('Refusing an insecure redirect');
   return response;
@@ -46,19 +71,27 @@ async function sourceFor(options, version, filename, current) {
   let checksum = options.sha256;
   const bundled = join(import.meta.dirname, '..', 'assets', filename);
   if (!source && existsSync(bundled)) source = bundled;
+  // The online release carries its own checksum, so first use needs no GitHub API quota.
+  if (!source && !checksum && existsSync(`${bundled}.sha256`)) {
+    checksum = (await readFile(`${bundled}.sha256`, 'utf8')).trim().split(/\s+/)[0];
+  }
   if (!source && current && !options.update && (!checksum || checksum.toLowerCase() === current.sha256) && existsSync(current.archive)) {
     source = current.archive;
     checksum ??= current.sha256;
   }
   if (!source) {
     if (options.offline) throw new Error(`No offline ${filename} available. Provide --archive or use the offline Skill.`);
-    const release = await (await download(`${releaseApi}/v${version}`)).json();
-    const asset = release.assets?.find(item => item.name === filename);
-    if (release.tag_name !== `v${version}` || !asset?.digest?.startsWith('sha256:')) {
-      throw new Error(`Release v${version} has no ${filename} with a SHA-256 digest`);
+    if (!checksum) {
+      // A Skill installed directly from source has no release-specific sidecar.
+      const url = `https://api.github.com/repos/${repository}/releases/tags/v${version}`;
+      const release = await (await download(url)).json();
+      const asset = release.assets?.find(item => item.name === filename);
+      if (release.tag_name !== `v${version}` || !asset?.digest?.startsWith('sha256:')) {
+        throw new Error(`Release v${version} has no ${filename} with a SHA-256 digest`);
+      }
+      checksum = asset.digest.slice(7);
     }
-    source = asset.browser_download_url;
-    checksum ??= asset.digest.slice(7);
+    source = `https://github.com/${repository}/releases/download/v${version}/${filename}`;
   }
   const remote = /^https?:/i.test(source);
   if (remote) {
@@ -69,6 +102,9 @@ async function sourceFor(options, version, filename, current) {
     }
   } else {
     source = resolve(source);
+    if (!checksum && !existsSync(`${source}.sha256`)) {
+      throw new Error(`Missing ${source}.sha256. Download the matching checksum or pass --sha256 HEX.`);
+    }
     checksum ??= (await readFile(`${source}.sha256`, 'utf8')).trim().split(/\s+/)[0];
   }
   if (!/^[a-f0-9]{64}$/i.test(checksum ?? '')) throw new Error('A trusted --sha256 digest is required');
@@ -155,10 +191,20 @@ async function ensure(options) {
 async function main() {
   const args = process.argv.slice(2);
   const split = args.indexOf('--');
-  const { values } = parseArgs({ args: split < 0 ? args : args.slice(0, split), options: {
+  const flags = split < 0 ? args : args.slice(0, split);
+  if (flags.includes('--help') || flags.includes('-h')) {
+    console.log(help);
+    return;
+  }
+  if (flags.length === 1 && ['--version', '-V'].includes(flags[0])) {
+    console.log(pinned);
+    return;
+  }
+  const { values } = parseArgs({ args: flags, options: {
     archive: { type: 'string' }, sha256: { type: 'string' }, version: { type: 'string' },
     offline: { type: 'boolean' }, update: { type: 'boolean' }, ensure: { type: 'boolean' },
   } });
+  if (values.ensure && split >= 0) throw new Error('--ensure only prepares the tool. Remove it to run a command after --.');
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error(`Node.js 24+ required (found ${process.version})`);
   const tool = await ensure(values);
   if (values.ensure) {
@@ -173,7 +219,13 @@ async function main() {
 }
 
 function fail(error) {
-  console.error(`mchd bootstrap: ${error.message}`);
+  if (error.code?.startsWith('ERR_PARSE_ARGS_')) {
+    console.error(`mchd bootstrap: ${error.message}\nPass CLI arguments after --, e.g. node bootstrap.mjs -- onboard . --run. See node bootstrap.mjs --help.`);
+  } else if (error.code === 'ENOENT' && error.path === 'npm') {
+    console.error('mchd bootstrap: npm not found. Install Node.js 24+ with npm and check PATH.');
+  } else {
+    console.error(`mchd bootstrap: ${error.message}`);
+  }
   process.exitCode = 1;
 }
 

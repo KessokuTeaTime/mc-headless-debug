@@ -4,13 +4,15 @@
 
 ## Install
 
-Use Node.js 24+ with npm. Download the `mc-headless-debug` artifact from a trusted [Build workflow run](https://github.com/KessokuTeaTime/mc-headless-debug/actions/workflows/build.yml) that includes the installer, then unzip it. Agents can use the [portable Skill](#agent-installation) without a global installation. For a global CLI, run from the extracted directory:
+Use Node.js 24+ with npm. For the latest stable CLI, download the `.tgz` and its `.sha256` file from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest). Agents can use the [Skill](#agent-installation) without a global installation. Run these commands with the downloaded version's filename:
 
 ```bash
-npm install -g --offline --ignore-scripts ./mc-headless-debug-0.1.0.tgz
+shasum -a 256 -c mc-headless-debug-0.1.1.tgz.sha256
+npm install -g --offline --ignore-scripts ./mc-headless-debug-0.1.1.tgz
+mchd --help
 ```
 
-This installs `mchd` and `mchd-mcp`, the agent Skill, viewer, JVM debugger and all eight adapters with their bridges. No clone, pnpm, project `node_modules` or separate adapter installation is required. The `.tgz.sha256` file is for checking the archive (`shasum -a 256 -c mc-headless-debug-0.1.0.tgz.sha256` on macOS). The installer works offline; the first game launch needs Docker with Linux containers and network access to fetch game files and build the runtime image.
+This installs `mchd` and `mchd-mcp`, the agent Skill, viewer, JVM debugger and all eight adapters with their bridges. No clone, pnpm, project `node_modules` or separate adapter installation is required. The installer works offline; the first game launch needs Docker with Linux containers and network access to fetch game files and build the runtime image. For versions also published on npm, `npm install -g --ignore-scripts mc-headless-debug@<version>` installs the same archive. If npm returns 404, use the GitHub release instead.
 
 ```bash
 mchd adapter list --bundled
@@ -18,7 +20,9 @@ mchd adapter list --bundled
 
 ## First run in a Gradle project
 
-Run `mchd probe` in a trusted project with a built JAR, or pass its directory from anywhere. No `init` is needed. It ignores existing mchd configuration, detects the loader and JARs, checks prerequisites, launches Minecraft in Docker, creates a disposable world and captures the HUD. All generated files stay outside the source tree.
+In a trusted project with a built JAR, run `mchd onboard` to check prerequisites without starting Minecraft. Check `ready` and the selected backend, then run `mchd onboard --run`. No `init` is needed. An existing `mchd.config.yaml` selects its smoke suite. Otherwise the tool uses an external Docker probe.
+
+To ignore existing configuration, use `mchd probe`. It detects the loader and JARs, checks prerequisites, launches Minecraft in Docker, creates a disposable world and captures the HUD. All generated files stay outside the source tree.
 
 ```bash
 mchd probe ../my-mod --preview
@@ -569,20 +573,21 @@ By default use runtime class and method names. Optionally set `runtime.options.d
 
 ## Agent installation
 
-Extract `minecraft-headless-debug-0.1.0.tar.gz` into the agent's skills directory, outside the mod. It includes the bootstrap script, installer and checksum. Set `SKILL` below to the absolute path of the extracted `minecraft-headless-debug` directory. From a trusted mod project:
+Extract the online Skill or the portable `minecraft-headless-debug-0.1.1.tar.gz` from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest) into the agent's skills directory, outside the mod. Set `SKILL` to the absolute path of the extracted `minecraft-headless-debug` directory. From a trusted mod project:
 
 ```bash
-node "$SKILL/scripts/bootstrap.mjs" --offline
-node "$SKILL/scripts/bootstrap.mjs" --offline -- onboard . --run
+node "$SKILL/scripts/bootstrap.mjs" --help
+node "$SKILL/scripts/bootstrap.mjs"
+node "$SKILL/scripts/bootstrap.mjs" -- onboard . --run
 ```
 
-The first command prepares the tool and runs `mchd onboard` without building or launching. It checks Node, the selected adapter and mod requirements, Docker or the configured backend, the applicable JDKs and disk space. Docker supplies the game JDK; host Gradle builds and JDI need a host JDK. Check `ready` before launching and `passed` after. `--offline` applies to tool installation, not game downloads.
+`--help` and `--version` show the wrapper options and pinned version without installing anything. Use `-- --help` to see the CLI help instead. The second command prepares the tool and runs preflight only. Check `ready` before launching and `passed` after. The portable Skill includes the installer and checksum; add `--offline` before `--` to forbid installer downloads, not game downloads.
 
 An existing `mchd.config.yaml` selects its smoke suite. Otherwise `onboard` selects an external Docker probe. Override with `--probe` to keep an initialized project untouched, or `-c <file>` for another config. Invalid configs and missing suites are reported instead of silently switching routes. Project adapters are executable code; only use trusted projects. The MCP equivalent is `minecraft_onboard` with `directory` and optional `run: true`.
 
 The bootstrap reuses a healthy private installation or a compatible `mchd` on PATH. It installs the exact Skill version into `~/.mchd/tools` (override `MCHD_AGENT_HOME`) using offline npm with lifecycle scripts disabled. `--ensure` prints a JSON `command` and `args` for direct reuse. Pass `--` before CLI arguments. A damaged installation is rebuilt from the portable bundle or cached archive. `--update` stages a fresh copy; `--version X.Y.Z` selects a specific version for that invocation. Existing installations remain available to their running sessions. A failed update does not change the active installation.
 
-Without a bundled installer the script requests the matching GitHub Release `vX.Y.Z` and verifies its asset digest. Until the tag and installer are published, use the portable Skill or `--archive <file>` with a trusted adjacent `.sha256` file. For an HTTPS mirror, supply `--archive <url> --sha256 <trusted-hex-digest>`. A checksum detects corruption, not a compromised distributor.
+The online Skill downloads the pinned installer directly from GitHub Releases and checks the digest shipped in the Skill. A source checkout without that checksum queries the GitHub API instead. For an unreleased version use the portable Skill or `--archive <file>` with a trusted adjacent `.sha256` file. For an HTTPS mirror, supply `--archive <url> --sha256 <trusted-hex-digest>`. A checksum detects corruption, not a compromised distributor.
 
 `mchd skill` prints the workflow. Configure your MCP client to start in the mod project directory. With a private installation use `node` as the command and `["/absolute/path/to/scripts/bootstrap.mjs", "--", "mcp"]` as arguments. With a global installation:
 
@@ -604,11 +609,13 @@ npx skills add KessokuTeaTime/mc-headless-debug@minecraft-headless-debug -g -y
 
 ## Releasing
 
-Run `pnpm release:version 0.1.1` to synchronize package versions, the Skill pin and installer examples. Run `pnpm package:bundle` then `pnpm release:stage v0.1.1`. Verify `SHA256SUMS` in `artifacts/release` before sharing. Commit the version changes and push the matching stable `vX.Y.Z` tag to trigger Build. Protect release tags so only maintainers can create them. Branch builds only upload test artifacts; tag pushes create a GitHub Release without overwriting an existing one.
+Run `pnpm release:version X.Y.Z` to synchronize package versions, the Skill pin and installer examples. Run `pnpm package:bundle`, `pnpm release:stage vX.Y.Z` and `pnpm release:npm` (dry run only). Verify `SHA256SUMS` in `artifacts/release/vX.Y.Z/` before sharing. Commit the version changes and push the matching stable `vX.Y.Z` tag to trigger Build. Protect release tags so only maintainers can create them. Branch builds only upload test artifacts; tag pushes create a GitHub Release without overwriting an existing one.
 
-The online Skill archive contains only instructions and the bootstrap script. It fetches the exact GitHub Release installer and checks the GitHub asset digest. Use the portable archive for offline setup. Extract the new Skill version to upgrade its pin.
+The online Skill archive includes the instructions, bootstrap script and installer checksum. Use the portable archive for offline setup. Extract the new Skill version to upgrade its pin.
 
-Only the unified `mc-headless-debug` tarball goes to npm. For first publication an authorized maintainer must publish the checked archive with `npm publish --access public ./mc-headless-debug-0.1.0.tgz`. Configure npm trusted publishing for this repository, `build.yml` and environment `npm`, then set repository variable `MCHD_PUBLISH_NPM=true` for subsequent releases. Leave it unset for GitHub-only distribution. If npm fails, rerun only the failed job.
+Only the unified `mc-headless-debug` tarball goes to npm. After the stable GitHub Release exists, an authorized maintainer on the matching checkout with an authenticated GitHub CLI can run `npm login` and `pnpm release:npm --publish` for the first publication. This fetches the public release tarball, checks its GitHub digest and package identity, publishes it, compares the registry integrity and installs by exact version in a temporary directory. `pnpm release:npm --verify` runs the registry checks without publishing. A version already present with different bytes is an error, not an overwrite.
+
+For subsequent releases configure npm trusted publishing for this repository, `build.yml` and environment `npm`, then set repository variable `MCHD_PUBLISH_NPM=true`. Leave it unset for GitHub-only distribution. If npm fails, rerun only the failed job.
 
 ## Security
 

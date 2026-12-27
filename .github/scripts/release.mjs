@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const [action, arg] = process.argv.slice(2);
 const read = file => readFileSync(file, 'utf8');
@@ -26,7 +28,7 @@ if (action === 'bump') {
 } else if (action === 'stage') {
   if (arg) assert.equal(arg, tag, 'Release tag does not match package version');
   const dir = 'artifacts/distribution';
-  const out = 'artifacts/release';
+  const out = `artifacts/release/${tag}`;
   const skill = 'minecraft-headless-debug';
   const npm = `${name}-${version}.tgz`;
   const portable = `${skill}-${version}.tar.gz`;
@@ -40,8 +42,21 @@ if (action === 'bump') {
   assert.equal(manifest.version, version);
   assert.equal(manifest.name, name);
   assert.equal(digest(extract(portable, `${skill}/assets/${npm}`)), digest(archive));
+  for (const member of ['scripts/bootstrap.mjs', 'SKILL.md']) {
+    assert.equal(extract(portable, `${skill}/${member}`).toString(), read(`skills/${skill}/${member}`), `Stale ${member}; rebuild the distribution`);
+  }
   mkdirSync(out, { recursive: true });
-  execFileSync('tar', ['-czf', `${out}/${online}`, '-C', 'skills', `${skill}/SKILL.md`, `${skill}/scripts/bootstrap.mjs`]);
+  const sidecar = `${skill}/assets/${npm}.sha256`;
+  assert.equal(extract(portable, sidecar).toString(), checksum, 'Portable Skill checksum mismatch');
+  // Extract just the online files from the already verified portable archive.
+  const members = [`${skill}/SKILL.md`, `${skill}/scripts/bootstrap.mjs`, sidecar];
+  const scratch = mkdtempSync(join(tmpdir(), 'mchd-online-'));
+  try {
+    execFileSync('tar', ['-xzf', `${dir}/${portable}`, '-C', scratch, ...members]);
+    execFileSync('tar', ['-czf', `${out}/${online}`, '-C', scratch, ...members]);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
   writeFileSync(`${out}/${npm}`, archive);
   writeFileSync(`${out}/${npm}.sha256`, checksum);
   writeFileSync(`${out}/${portable}`, readFileSync(`${dir}/${portable}`));

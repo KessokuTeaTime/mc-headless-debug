@@ -43,6 +43,11 @@ import { readTargetConfig, type TargetOptions } from './target.js';
 const program = new Command()
   .name('mchd')
   .description('Headless Minecraft client control for developers and coding agents')
+  .addHelpText('before', `First run in a trusted mod project:
+  mchd onboard         Check prerequisites without launching
+  mchd onboard --run   Run the selected smoke suite or external probe
+  mchd mcp             Start the agent server on stdio
+`)
   .version(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version);
 
 program.command('mcp').description('Start the bundled MCP server on stdio').action(async () => {
@@ -289,6 +294,14 @@ const onboarding = program.command('onboard [directory]')
   .option('-c, --config <file>', 'use this config relative to the project directory')
   .option('--probe', 'ignore any existing config and use an external workspace')
   .option('--run', 'launch only after successful preflight')
+  .addHelpText('after', `
+Examples:
+  mchd onboard ../my-mod --loader fabric
+  mchd onboard ../my-mod --loader fabric --run
+  mchd onboard --probe --adapter minecraft-java/26.3/fabric --bridge-only
+
+An existing mchd.config.yaml selects its smoke suite. Use --probe to ignore it.
+Check ready before --run and passed afterwards. Use --build only for trusted projects.`)
   .action(async (directory, options) => {
     const result = await onboard({ directory, ...options });
     console.log(JSON.stringify(result, null, 2));
@@ -407,6 +420,7 @@ program.command('call')
   });
 
 try {
+  if (process.argv.length === 2) program.help();
   await program.parseAsync();
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);

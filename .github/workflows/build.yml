@@ -41,17 +41,21 @@ jobs:
       - name: Verify packages and offline global installation
         run: pnpm package:smoke
       - name: Stage versioned release assets
+        id: stage
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
             node .github/scripts/release.mjs stage "$GITHUB_REF_NAME"
           else
             node .github/scripts/release.mjs stage
           fi
+          node -p '"tag=v" + require("./package.json").version' >> "$GITHUB_OUTPUT"
+      - name: Rehearse npm publication without credentials
+        run: pnpm release:npm
       - name: Upload verified installer
         uses: actions/upload-artifact@v4
         with:
           name: mc-headless-debug
-          path: artifacts/release/
+          path: artifacts/release/${{ steps.stage.outputs.tag }}/
           if-no-files-found: error
           compression-level: 0
 
@@ -84,9 +88,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
         with:
-          name: mc-headless-debug
-      - run: |
-          sha256sum -c SHA256SUMS
-          npm publish --access public --provenance --ignore-scripts "mc-headless-debug-${GITHUB_REF_NAME#v}.tgz"
+          persist-credentials: false
+      - name: Publish the GitHub Release tarball and verify registry installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/npm-release.mjs --publish
