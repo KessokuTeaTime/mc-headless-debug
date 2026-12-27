@@ -29,6 +29,7 @@ jobs:
           corepack prepare pnpm@11.15.1 --activate
       - name: Validate TypeScript workspace
         run: |
+          node .github/scripts/release.mjs check
           pnpm install --frozen-lockfile
           pnpm check
           pnpm test
@@ -37,5 +38,55 @@ jobs:
         run: node .github/scripts/debug-smoke.mjs
       - name: Build all Minecraft bridges
         run: pnpm build:bridges
-      - name: Verify npm publication tarballs
+      - name: Verify packages and offline global installation
         run: pnpm package:smoke
+      - name: Stage versioned release assets
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
+            node .github/scripts/release.mjs stage "$GITHUB_REF_NAME"
+          else
+            node .github/scripts/release.mjs stage
+          fi
+      - name: Upload verified installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: mc-headless-debug
+          path: artifacts/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mc-headless-debug
+      - name: Publish verified GitHub assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" SHA256SUMS *.tgz *.sha256 *.tar.gz
+
+  npm:
+    needs: release
+    if: vars.MCHD_PUBLISH_NPM == 'true'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mc-headless-debug
+      - run: |
+          sha256sum -c SHA256SUMS
+          npm publish --access public --provenance --ignore-scripts "mc-headless-debug-${GITHUB_REF_NAME#v}.tgz"

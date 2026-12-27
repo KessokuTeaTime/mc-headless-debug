@@ -1,21 +1,14 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { detectGradle } from './gradle-project.js';
+import type { ProjectConfig, Scenario } from '@mc-headless-debug/protocol';
+import type { AdapterCheck } from '@mc-headless-debug/engine';
+import { detectGradle, type GradleDetection } from './gradle-project.js';
 import { runDoctor } from './doctor.js';
 import { regress } from './regression.js';
 import { rejectSymlinkPath } from './sessions.js';
 import { stringify } from 'yaml';
-
-const versions = ['1.21.1', '26.1.2', '26.2', '26.3'];
-const adapters = Object.fromEntries(
-  versions.flatMap((version) =>
-    ['fabric', 'neoforge'].map((loader) => [
-      `minecraft-java/${version}/${loader}`,
-      `@mc-headless-debug/adapter-minecraft-java-${version}/${loader}`,
-    ]),
-  ),
-);
+import { bundledAdapters, minecraftVersions } from './adapters.js';
 
 export const initSchema = z.strictObject({
   adapter: z.string().optional(),
@@ -28,8 +21,7 @@ export const initSchema = z.strictObject({
   debug: z.boolean().optional(),
 });
 
-export async function initializeProject(directory: string, input: z.input<typeof initSchema> = {}) {
-  const options = initSchema.parse(input);
+export async function planProject(directory: string, options: z.output<typeof initSchema>, sourceOnly = false) {
   const root = resolve(directory);
   if (options.mods && options.bridgeOnly) throw new Error('Choose --mods or --bridge-only');
   if (options.mods?.some(file => !file.toLowerCase().endsWith('.jar'))) {
@@ -37,14 +29,14 @@ export async function initializeProject(directory: string, input: z.input<typeof
   }
   if ((options.detect || options.loader) && (options.adapter || options.bridgeOnly || options.mods))
     throw new Error('Choose Gradle detection or explicit --adapter / --mods / --bridge-only');
-  const detected = options.detect || options.loader ? await detectGradle(root, options.loader) : undefined;
+  const detected = options.detect || options.loader ? await detectGradle(root, options.loader, sourceOnly) : undefined;
   const adapter = detected
     ? `minecraft-java/${detected.version}/${detected.loader}`
     : (options.adapter ?? 'minecraft-java/26.2/fabric');
-  if (!Object.hasOwn(adapters, adapter))
-    throw new Error(`Unsupported adapter ${adapter}. Supported Minecraft versions: ${versions.join(', ')}`);
+  if (!Object.hasOwn(bundledAdapters, adapter))
+    throw new Error(`Unsupported adapter ${adapter}. Supported Minecraft versions: ${minecraftVersions.join(', ')}`);
   const mods = detected?.mods.length ? detected.mods : options.mods;
-  const config = {
+  const config: ProjectConfig = {
     schemaVersion: 1,
     projectRoot: '.',
     artifacts: 'artifacts',
@@ -57,21 +49,30 @@ export async function initializeProject(directory: string, input: z.input<typeof
       },
     },
     endpoint: { host: '127.0.0.1', port: 25570, tokenFile: '.mchd/token' },
-    adapters: { [adapter]: adapters[adapter] },
+    adapters: { [adapter]: bundledAdapters[adapter]! },
   };
-  const result = {
-    directory: root,
-    config,
-    detected,
-    install: `npm install -D ${adapters[adapter]!.split('/').slice(0, 2).join('/')}`,
-  };
-  if (options.preview) return result;
+  return { directory: root, config, detected };
+}
+
+export function requireDependencies(detected?: GradleDetection) {
   if (detected?.missing.length)
     throw new Error(
       `Missing required mods: ${detected.missing.join(', ')}. Supply them in mods/ or pass --adapter and --mods explicitly.`,
     );
-  if (detected?.dependencies.length && !mods)
+}
+
+export async function initializeProject(directory: string, input: z.input<typeof initSchema> = {}) {
+  const options = initSchema.parse(input);
+  const result = await planProject(directory, options);
+  if (options.preview) return result;
+  requireDependencies(result.detected);
+  if (result.detected?.dependencies.length && !result.detected.mods.length)
     throw new Error('Build the mod first so its dependencies can be staged alongside the JAR');
+  await writeProjectFiles(result.directory, result.config);
+  return result;
+}
+
+export async function writeProjectFiles(root: string, config: ProjectConfig, scenario?: Scenario) {
   const scenarioDirectory = join(root, 'scenarios');
   await rejectSymlinkPath(root, scenarioDirectory);
   await mkdir(scenarioDirectory, { recursive: true });
@@ -98,9 +99,14 @@ export async function initializeProject(directory: string, input: z.input<typeof
     ],
     [
       join(scenarioDirectory, 'smoke-suite.yaml'),
-      { schemaVersion: 1, name: 'Client smoke', steps: [{ scenario: 'smoke.yaml' }] },
+      {
+        schemaVersion: 1,
+        name: 'Client smoke',
+        steps: scenario ? [{ scenario: 'smoke.yaml' }, { scenario: 'probe.yaml' }] : [{ scenario: 'smoke.yaml' }],
+      },
     ],
   ];
+  if (scenario) files.push([join(scenarioDirectory, 'probe.yaml'), scenario]);
   const created: string[] = [];
   try {
     for (const [file, value] of files) {
@@ -111,11 +117,13 @@ export async function initializeProject(directory: string, input: z.input<typeof
     await Promise.all(created.map((file) => rm(file, { force: true })));
     throw error;
   }
-  return result;
 }
 
 export async function smoke(config: string) {
-  const checks = await runDoctor(config);
+  return runCheckedSuite(config, await runDoctor(config));
+}
+
+export async function runCheckedSuite(config: string, checks: AdapterCheck[]) {
   if (checks.some((check) => check.status === 'error')) return { passed: false, checks };
   const file = resolve(dirname(config), 'scenarios', 'smoke-suite.yaml');
   const report = await regress({ config, file });

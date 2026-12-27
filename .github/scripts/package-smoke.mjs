@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -55,6 +57,7 @@ try {
   await requireEntries(packed, '@mc-headless-debug/cli', [
     'package/debug/Jdi.java',
     'package/dist/SKILL.md',
+    'package/dist/scripts/bootstrap.mjs',
     'package/viewer/index.html',
     'package/viewer/viewer.css',
     'package/viewer/viewer.js',
@@ -138,6 +141,8 @@ try {
   assert.ok(tools.length > 0, 'Packaged MCP server returned no tools');
   for (const name of [
     'minecraft_init',
+    'minecraft_onboard',
+    'minecraft_probe',
     'minecraft_smoke',
     'minecraft_focus',
     'minecraft_service',
@@ -161,6 +166,7 @@ try {
     );
   }
 
+  await bundle(packed, versions, tools);
   console.log(`Package smoke passed for ${packed.size} tarballs and ${tools.length} MCP tools.`);
 } finally {
   if (process.env.MCHD_SMOKE_KEEP === '1') console.log(`Consumer directory: ${consumerDirectory}`);
@@ -179,8 +185,125 @@ async function importFromConsumer(specifier) {
   await run(process.execPath, ['--input-type=module', '--eval', resolveScript], { cwd: consumerDirectory });
 }
 
-async function listMcpTools(command) {
-  const child = spawn(command, [], { cwd: consumerDirectory, stdio: ['pipe', 'pipe', 'pipe'] });
+async function bundle(packed, versions, tools) {
+  // This is a real npm installation of the publishable tarballs, not pnpm's linked workspace.
+  // Keep its dependency tree but replace all file: references before packing the outer package.
+  const { name, version, engines } = JSON.parse(await readFile(join(repositoryRoot, 'package.json'), 'utf8'));
+  const bin = {};
+  const dependencies = {};
+  await mkdir(join(consumerDirectory, 'bin'));
+  for (const [id, { manifest }] of packed) {
+    dependencies[id] = manifest.version;
+    for (const [command, entry] of Object.entries(manifest.bin ?? {})) {
+      const target = `bin/${command}.js`;
+      bin[command] = target;
+      const specifier = `${id}/${entry.replace(/^\.\//, '')}`;
+      await writeFile(join(consumerDirectory, target), `#!/usr/bin/env node\nimport '${specifier}';\n`, { mode: 0o755 });
+    }
+  }
+  const manifest = {
+    name, version, engines, type: 'module', license: 'GPL-3.0-only',
+    description: 'Isolated Minecraft Java debugging for developers and coding agents',
+    repository: 'github:KessokuTeaTime/mc-headless-debug',
+    bin, files: ['bin'], dependencies, bundleDependencies: Object.keys(dependencies),
+  };
+  await writeFile(join(consumerDirectory, 'package.json'), JSON.stringify(manifest, null, 2));
+  for (const file of ['README.md', 'LICENSE']) {
+    await copyFile(join(repositoryRoot, file), join(consumerDirectory, file));
+  }
+  const filename = `${name}-${version}.tgz`;
+  const archive = join(scratch, filename);
+  await run('npm', ['pack', '--ignore-scripts', '--silent', '--pack-destination', scratch], { cwd: consumerDirectory });
+
+  // Neither project nor prefix may inherit the staging node_modules. Even a warm npm cache can hide an incomplete bundle.
+  const prefix = join(scratch, 'global prefix');
+  const project = join(scratch, 'external mod');
+  await mkdir(project);
+  await run('npm', ['install', '--global', '--prefix', prefix, '--offline', '--cache', join(scratch, 'empty-cache'),
+    '--ignore-scripts', '--no-audit', '--no-fund', archive], { cwd: project });
+  const windows = process.platform === 'win32';
+  const binaries = windows ? prefix : join(prefix, 'bin');
+  const cli = join(binaries, windows ? 'mchd.cmd' : 'mchd');
+  const modules = join(windows ? prefix : join(prefix, 'lib'), 'node_modules', name, 'node_modules', '@mc-headless-debug');
+  const invoke = (...args) => capture(cli, args, { cwd: project });
+  assert.equal((await invoke('--version')).trim(), version);
+  assert.equal(await invoke('skill'), await readFile(join(repositoryRoot, 'skills/minecraft-headless-debug/SKILL.md'), 'utf8'));
+  const adapters = (await invoke('adapter', 'list', '--bundled')).trim().split('\n').map(line => line.split('\t')[0]);
+  for (const game of versions) {
+    for (const loader of ['fabric', 'neoforge']) {
+      assert.ok(adapters.includes(`minecraft-java/${game}/${loader}`));
+      await access(join(modules, `adapter-minecraft-java-${game}`, 'bridge', `${loader}.jar`));
+    }
+  }
+  for (const file of ['cli/debug/Jdi.java', 'cli/viewer/index.html', 'adapter-minecraft-java-runtime/runtime/docker/Dockerfile',
+    'adapter-minecraft-java-runtime/runtime/docker/entrypoint.sh']) await access(join(modules, file));
+  const id = 'minecraft-java/26.3/fabric';
+  const output = join(scratch, 'probe output');
+  const staged = JSON.parse(await invoke('probe', '--prepare-only', '--bridge-only', '--adapter', id, '--output', output));
+  assert.deepEqual(await readdir(project), []);
+  assert.equal(JSON.parse(await invoke('adapter', 'inspect', id, '-c', staged.config)).id, id);
+  await invoke('init', '--bridge-only', '--adapter', id, '--backend', 'docker');
+  assert.equal(JSON.parse(await invoke('adapter', 'inspect', id)).id, id);
+  assert.deepEqual((await readdir(project)).sort(), ['mchd.config.yaml', 'scenarios']);
+  for (const commands of [[cli, 'mcp'], [join(binaries, windows ? 'mchd-mcp.cmd' : 'mchd-mcp')]]) {
+    const [command, ...args] = commands;
+    const installed = await listMcpTools(command, args, project);
+    assert.deepEqual(installed.map(tool => tool.name).sort(), tools.map(tool => tool.name).sort());
+  }
+
+  const directory = join(repositoryRoot, 'artifacts', 'distribution');
+  await mkdir(directory, { recursive: true });
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(archive)) hash.update(chunk);
+  const digest = hash.digest('hex');
+  const checksum = `${digest}  ${filename}\n`;
+  const skill = 'minecraft-headless-debug';
+  const skillDir = join(scratch, skill);
+  await mkdir(join(skillDir, 'scripts'), { recursive: true });
+  await mkdir(join(skillDir, 'assets'));
+  for (const file of ['SKILL.md', 'scripts/bootstrap.mjs']) {
+    await copyFile(join(modules, 'cli/dist', file), join(skillDir, file));
+  }
+  await copyFile(archive, join(skillDir, 'assets', filename));
+  await writeFile(join(skillDir, 'assets', `${filename}.sha256`), checksum);
+  const portable = `${skill}-${version}.tar.gz`;
+  await run('tar', ['-czf', join(scratch, portable), '-C', scratch, skill]);
+  await checkBootstrap(portable, skill, project, binaries, digest, version);
+  await copyFile(archive, join(directory, filename));
+  await writeFile(join(directory, `${filename}.sha256`), checksum);
+  await copyFile(join(scratch, portable), join(directory, portable));
+  console.log(`Offline installation passed: ${join(directory, filename)}`);
+}
+
+async function checkBootstrap(portable, skill, project, binaries, digest, version) {
+  const root = join(scratch, 'independent agent');
+  await mkdir(root);
+  await run('tar', ['-xzf', join(scratch, portable), '-C', root]);
+  const script = join(root, skill, 'scripts/bootstrap.mjs');
+  const home = join(root, 'tools');
+  const env = { ...process.env, MCHD_AGENT_HOME: home };
+  const ensure = async (...args) => JSON.parse(await capture(process.execPath, [script, '--ensure', '--offline', ...args], { cwd: project, env }));
+  const pathTool = await capture(process.execPath, [script, '--ensure', '--offline'], {
+    cwd: project, env: { ...env, PATH: `${binaries}${delimiter}${env.PATH}` },
+  });
+  assert.equal(JSON.parse(pathTool).source, 'PATH');
+  await assert.rejects(access(home), { code: 'ENOENT' });
+  const installed = await ensure('--sha256', digest);
+  assert.equal(installed.version, version);
+  assert.equal(installed.source, 'installed');
+  assert.deepEqual((await ensure()).args, installed.args);
+  await assert.rejects(ensure('--update', '--sha256', '0'.repeat(64)), /SHA-256 mismatch/);
+  assert.deepEqual((await ensure()).args, installed.args);
+  await rm(installed.args[0]);
+  const repaired = await ensure('--sha256', digest);
+  assert.equal(repaired.source, 'replaced');
+  assert.notDeepEqual(repaired.args, installed.args);
+  assert.equal((await capture(process.execPath, [script, '--offline', '--', '--version'], { cwd: project, env })).trim(), version);
+  assert.deepEqual((await readdir(project)).sort(), ['mchd.config.yaml', 'scenarios']);
+}
+
+async function listMcpTools(command, args = [], cwd = consumerDirectory) {
+  const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.setEncoding('utf8').on('data', (chunk) => {

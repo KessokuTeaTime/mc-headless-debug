@@ -15,6 +15,7 @@ export { analyzeCurve, curveSchema } from './animation-curve.js';
 export { compareAnimations, readTimedCapture, animationDiffSchema } from './animation-diff.js';
 export type { TimedCapture, TimedSample } from './animation-types.js';
 export { initializeAdapter, initializeProject, initSchema, smoke } from './init.js';
+export { onboard, onboardSchema, probe, probeSchema } from './probe.js';
 export { RpcClient } from './rpc-client.js';
 export { control, controlSchema } from './execution.js';
 export { debugJvm, debugSchema } from './debug.js';

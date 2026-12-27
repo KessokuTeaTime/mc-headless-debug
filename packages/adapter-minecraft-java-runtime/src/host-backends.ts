@@ -108,7 +108,7 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
   return {
     id: requireMacOs ? 'macos' : 'docker',
     async doctor() {
-      const docker = await capture('docker', ['version', '--format', '{{.Server.Version}}']);
+      const docker = await capture('docker', ['version', '--format', '{{.Server.Os}} {{.Server.Version}}']);
       return [
         {
           name: 'Host platform',
@@ -119,8 +119,8 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
         },
         {
           name: 'Docker',
-          status: docker ? 'ok' : 'error',
-          detail: docker ?? 'Docker daemon is unavailable'
+          status: docker?.startsWith('linux ') ? 'ok' : 'error',
+          detail: !docker ? 'Docker daemon is unavailable' : docker.startsWith('linux ') ? docker : `Switch Docker to Linux containers (found ${docker})`
         }
       ];
     },
@@ -377,7 +377,7 @@ async function succeeds(command: string, args: string[]): Promise<boolean> {
 async function capture(command: string, args: string[]): Promise<string | null> {
   return await new Promise((resolve) => {
     const chunks: Buffer[] = [];
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.once('error', () => resolve(null));

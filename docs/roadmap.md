@@ -34,7 +34,13 @@ The goal is a persistent workspace in which an agent can reproduce a bug, inspec
 
 19. **Shared debugger console.** Inspect multiple clients, review timeline and JVM evidence, compare reports, recover branches and observe resource reservations in the loopback Viewer.
 
-20. **Release acceptance.** Preview Gradle project settings, preflight loader requirements and run an isolated smoke suite. Exercise packed CLI, MCP and bundled Skill outside the checkout against real mods, then reproduce a failure, verify a replacement and clean up.
+20. **Unified installation and release acceptance.** Install the CLI, MCP server, Skill and all eight version/loader bridges from one archive without a checkout, registry access or project npm dependencies. Verify the installed tools from a separate project, retain project-local adapter overrides, preview Gradle settings, preflight loader requirements and run an isolated smoke suite. Exercise real mods, reproduce a failure, verify a replacement and clean up.
+
+21. **External project probes.** Run a detected mod and an optional world-ready scenario directly from a read-only source tree. Stage JARs and dependencies outside the project, build only in a temporary copy on explicit request, and retain a replayable configuration and evidence after cleanup. Verify CLI and MCP against unchanged project contents on success and failure.
+
+22. **Agent bootstrap.** Start from an installed Skill alone. Reuse a compatible CLI or verify and activate a pinned installer privately. Support offline first use, upgrades and recovery without replacing a working tool on failure. Preflight host requirements and select an existing smoke suite or an external probe before launching. Exercise both routes with no global installation.
+
+23. **Versioned releases.** Synchronize package and Skill versions, stage offline and online distributions, publish matching stable tags on GitHub and optionally publish the verified unified npm package through trusted publishing.
 
 ## Boundaries
 

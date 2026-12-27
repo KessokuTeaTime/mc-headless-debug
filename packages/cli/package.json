@@ -16,7 +16,7 @@
     "debug"
   ],
   "scripts": {
-    "build": "tsc -b && node -e \"require('node:fs').copyFileSync('../../skills/minecraft-headless-debug/SKILL.md','dist/SKILL.md')\"",
+    "build": "tsc -b && node -e \"require('node:fs').cpSync('../../skills/minecraft-headless-debug','dist',{recursive:true})\"",
     "check": "tsc -b --pretty false",
     "test": "vitest run src",
     "dev": "tsx src/cli.ts",

@@ -38,7 +38,7 @@ const SOURCE_METADATA = [
 const OUTPUT_DIRECTORIES = ['build/libs', 'fabric/build/libs', 'neoforge/build/libs'] as const;
 
 /** Detect a Gradle Minecraft mod project without invoking Gradle. */
-export async function detectGradle(root: string, requestedLoader?: ModLoader): Promise<GradleDetection> {
+export async function detectGradle(root: string, requestedLoader?: ModLoader, sourceOnly = false): Promise<GradleDetection> {
   const projectRoot = resolve(root);
   const properties = parseProperties(await optionalText(join(projectRoot, 'gradle.properties')));
   const catalog = parseCatalog(await optionalText(join(projectRoot, 'gradle/libs.versions.toml')));
@@ -55,7 +55,7 @@ export async function detectGradle(root: string, requestedLoader?: ModLoader): P
     )
   ).filter((input): input is { path: string; content: string } => input !== undefined);
   const sourceMetadata = parseModMetadata(sourceInputs);
-  const outputJars = await inspectOutputJars(projectRoot);
+  const outputJars = sourceOnly ? [] : await inspectOutputJars(projectRoot);
   const availableLoaders = new Set<ModLoader>([
     ...sourceMetadata.map((metadata) => metadata.loader),
     ...outputJars.flatMap((jar) => jar.metadata.map((metadata) => metadata.loader)),

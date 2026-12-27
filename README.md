@@ -2,27 +2,38 @@
 
 **MC Headless Debug** is an agent-oriented toolchain for launching and manipulating real Minecraft Java clients without taking over a developer's desktop.
 
-It combines:
+## Install
 
-- An installable `mchd` CLI
-- A stable authenticated bridge protocol
-- Versioned bridge and ModLoader adapters
-- Reproducible YAML scenarios
-- An MCP server for coding agents
-- An installable agent skill
-- Xvfb, Mesa, Docker, and GitHub Actions backends
+Use Node.js 24+ with npm. Download the `mc-headless-debug` artifact from a trusted [Build workflow run](https://github.com/KessokuTeaTime/mc-headless-debug/actions/workflows/build.yml) that includes the installer, then unzip it. Agents can use the [portable Skill](#agent-installation) without a global installation. For a global CLI, run from the extracted directory:
 
-## Intended capabilities
+```bash
+npm install -g --offline --ignore-scripts ./mc-headless-debug-0.1.0.tgz
+```
 
-- Create or enter deterministic test worlds
-- Configure time, weather, difficulty, gamerules, blocks, and inventories
-- Execute commands and wait for tick-level conditions
-- Move and configure players
-- Spawn, inspect, configure, and remove entities
-- Inspect screens and widgets
-- Send mouse, keyboard, and text input
-- Capture framebuffer screenshots and visual diffs
-- Collect logs, crashes, traces, and scenario artifacts
+This installs `mchd` and `mchd-mcp`, the agent Skill, viewer, JVM debugger and all eight adapters with their bridges. No clone, pnpm, project `node_modules` or separate adapter installation is required. The `.tgz.sha256` file is for checking the archive (`shasum -a 256 -c mc-headless-debug-0.1.0.tgz.sha256` on macOS). The installer works offline; the first game launch needs Docker with Linux containers and network access to fetch game files and build the runtime image.
+
+```bash
+mchd adapter list --bundled
+```
+
+## First run in a Gradle project
+
+Run `mchd probe` in a trusted project with a built JAR, or pass its directory from anywhere. No `init` is needed. It ignores existing mchd configuration, detects the loader and JARs, checks prerequisites, launches Minecraft in Docker, creates a disposable world and captures the HUD. All generated files stay outside the source tree.
+
+```bash
+mchd probe ../my-mod --preview
+mchd probe ../my-mod
+mchd probe ../my-mod --loader fabric --scenario checks/hotbar.yaml
+mchd probe ../my-mod --adapter minecraft-java/26.3/fabric --mods build/libs/example.jar mods/helper.jar
+```
+
+`--preview` does not write, build or launch. Select `--loader fabric` or `--loader neoforge` for dual-loader builds. `--mods` and `--scenario` resolve relative to the input directory. The optional single-client scenario runs **after** entering the world and capturing the HUD. To try without a mod, use `mchd probe --adapter minecraft-java/26.3/fabric --bridge-only`.
+
+For source-only projects, `mchd probe ../my-mod --build` runs `gradlew --no-daemon build` in a temporary copy, then detects the new JARs. Only use this with trusted code: the wrapper runs on the host, not in a security sandbox. Symlinks and special files are rejected. Builds needing Git history, sibling projects or custom tasks should use prebuilt JARs. The copy is removed even on failure; the build log is kept.
+
+The result gives `workspace`, `config`, preflight `checks` and, when launched, the regression `report` and `rows`. The game session is removed even on assertion failure. Replay staged JARs with `mchd smoke -c <config>`; re-probe to pick up changes. `--prepare-only` stages a reusable external config without launching. `--debug` and `--audio` enable JVM debugging and silent audio capture. Runs occupy separate `run-*` directories under `~/.mchd/probes` or `--output <parent>`. Remove an unused run directory to reclaim its evidence and staged JARs. Sibling runs share `<parent>/cache` unless `MCHD_CACHE_DIR` is set. Keep outputs and caches outside the source tree.
+
+For a project-owned configuration instead, run `mchd init --detect --backend docker`, then `mchd smoke`. Use `mchd doctor --json` for preflight alone. For [JVM debugging](#jvm-source-debugger), set `JAVA_HOME` to a full host JDK 21+ with `jdk.jdi`. Docker provides the game's own Java runtime. See [agent installation](#agent-installation) for MCP setup.
 
 ## Current status
 
@@ -70,37 +81,24 @@ Requirements:
 pnpm install
 pnpm check
 pnpm test
-pnpm build
-pnpm build:bridges
-pnpm package:smoke
+pnpm package:bundle
 ```
 
-`package:smoke` packs the built workspace without publishing it, installs the local tarballs into a temporary npm project, and checks the CLI, MCP tools, packaged assets and eight adapter imports. npm may fetch third-party dependencies. Do not substitute a successful package check for the game matrix.
+`package:bundle` builds the workspace and bridges, then runs `package:smoke`. If the builds are already current, run `pnpm package:smoke` directly. It packs the individual packages, installs them in a temporary consumer, and produces one tested npm archive and SHA-256 file under `artifacts/distribution/`. Packaging may fetch third-party dependencies. The installer is checked in a separate global prefix with an empty npm cache and offline mode. This does not publish to a registry or substitute for the game matrix.
 
-## First run in a Gradle project
+## Project detection
 
-Use Node 24+, Docker with Linux container support, and the versioned adapter installed in the mod project. For JDI, also install a full host JDK 21+ with `jdk.jdi` and set `JAVA_HOME`. The Docker image provides the game's own Java runtime. For a release candidate without registry access to the workspace packages, run `pnpm build`, `pnpm build:bridges`, then `MCHD_SMOKE_KEEP=1 pnpm package:smoke`. This prints a temporary external consumer directory. Use its `node_modules/.bin/mchd` and `mchd-mcp` and create test projects underneath that directory so Node resolves the installed adapters. Remove the temporary workspace after collecting evidence.
-
-```bash
-mchd init --detect --preview
-mchd init --loader fabric --backend docker --debug
-mchd doctor --json
-mchd smoke
-```
-
-`--loader fabric` or `--loader neoforge` selects a loader and implies `--detect`. For dual-loader projects use it on the preview too. Detection reads Minecraft version pins from `gradle.properties` or `gradle/libs.versions.toml`, and mod metadata under `src/main/resources` and `build/libs` in the root or loader module. It never runs Gradle. Multiple matching artifacts are an error. Required client dependencies are matched against `mods/` and pinned Fabric API and Cloth Config artifacts in the local Gradle cache. No dependency downloads are performed by detection. For unsupported layouts, provide `--adapter` and `--mods` explicitly. Review missing dependencies and the installation command in the preview first.
+Detection reads Minecraft version pins from `gradle.properties` or `gradle/libs.versions.toml`, and mod metadata under `src/main/resources` and `build/libs` in the root or loader module. It never runs Gradle. Multiple matching artifacts are an error. Required client dependencies are matched against `mods/` and pinned Fabric API and Cloth Config artifacts in the local Gradle cache. No dependency downloads are performed by detection. For unsupported layouts, provide `--adapter` and `--mods` explicitly.
 
 `init` writes new files only. A detected runtime JAR is pinned by path; rebuild it before testing changes. With no built JAR and no external dependencies the generated config uses Gradle discovery at launch. `smoke` runs preflight and `scenarios/smoke-suite.yaml` next to the config. It launches a disposable game, checks world readiness, captures a screenshot and returns a report path and exit status. Use `mchd smoke -c path/to/mchd.config.yaml` from another directory. Existing projects without this suite can run `mchd regress <suite>` instead. For controlled HUD timing use `mchd assist verify --feature hud --duration-ms 400 --frames 8`.
 
 For a managed `screenshot.capture` with `saveAs`, the PNG and its JSON reference stay together in the scenario artifacts directory, even after the game is removed. Find the directory in the regression step's `artifacts` field.
 
-`mchd skill` prints the packaged agent workflow. Configure your MCP client to launch `mchd-mcp` in the project directory, or supply absolute paths. `minecraft_init` defaults to read-only preview; `minecraft_smoke` runs the same smoke workflow as the CLI. Allow for a cold game install when setting tool deadlines.
-
 Isolated client profiles skip the first-run accessibility prompt so restored worlds can open from the title screen. Other accessibility preferences are preserved. `doctor` checks declared mod IDs, loader and Minecraft ranges where metadata is unambiguous; it does not execute a full loader dependency resolution. A successful preflight is not proof of gameplay compatibility.
 
 ## Start with a built mod
 
-Install the matching adapter in the project (see [Agent installation](#agent-installation)), then run from its root:
+Run from the mod project's root:
 
 ```bash
 mchd init --adapter minecraft-java/26.3/fabric --backend docker --mods build/libs/my-mod.jar
@@ -571,26 +569,46 @@ By default use runtime class and method names. Optionally set `runtime.options.d
 
 ## Agent installation
 
-After the repository is published:
+Extract `minecraft-headless-debug-0.1.0.tar.gz` into the agent's skills directory, outside the mod. It includes the bootstrap script, installer and checksum. Set `SKILL` below to the absolute path of the extracted `minecraft-headless-debug` directory. From a trusted mod project:
+
+```bash
+node "$SKILL/scripts/bootstrap.mjs" --offline
+node "$SKILL/scripts/bootstrap.mjs" --offline -- onboard . --run
+```
+
+The first command prepares the tool and runs `mchd onboard` without building or launching. It checks Node, the selected adapter and mod requirements, Docker or the configured backend, the applicable JDKs and disk space. Docker supplies the game JDK; host Gradle builds and JDI need a host JDK. Check `ready` before launching and `passed` after. `--offline` applies to tool installation, not game downloads.
+
+An existing `mchd.config.yaml` selects its smoke suite. Otherwise `onboard` selects an external Docker probe. Override with `--probe` to keep an initialized project untouched, or `-c <file>` for another config. Invalid configs and missing suites are reported instead of silently switching routes. Project adapters are executable code; only use trusted projects. The MCP equivalent is `minecraft_onboard` with `directory` and optional `run: true`.
+
+The bootstrap reuses a healthy private installation or a compatible `mchd` on PATH. It installs the exact Skill version into `~/.mchd/tools` (override `MCHD_AGENT_HOME`) using offline npm with lifecycle scripts disabled. `--ensure` prints a JSON `command` and `args` for direct reuse. Pass `--` before CLI arguments. A damaged installation is rebuilt from the portable bundle or cached archive. `--update` stages a fresh copy; `--version X.Y.Z` selects a specific version for that invocation. Existing installations remain available to their running sessions. A failed update does not change the active installation.
+
+Without a bundled installer the script requests the matching GitHub Release `vX.Y.Z` and verifies its asset digest. Until the tag and installer are published, use the portable Skill or `--archive <file>` with a trusted adjacent `.sha256` file. For an HTTPS mirror, supply `--archive <url> --sha256 <trusted-hex-digest>`. A checksum detects corruption, not a compromised distributor.
+
+`mchd skill` prints the workflow. Configure your MCP client to start in the mod project directory. With a private installation use `node` as the command and `["/absolute/path/to/scripts/bootstrap.mjs", "--", "mcp"]` as arguments. With a global installation:
+
+```json
+{
+  "mcpServers": {
+    "minecraft": { "command": "mchd", "args": ["mcp"] }
+  }
+}
+```
+
+`mchd-mcp` is also available as a standalone stdio command. `minecraft_probe` defaults to read-only preview; pass `directory` and `preview: false` for an external run. Use `prepareOnly: true` with `preview: false` to stage a snapshot for other tools. `minecraft_init` and `minecraft_smoke` are for project-owned configurations. Allow for a cold game install when setting tool deadlines.
+
+To register the workflow separately in a compatible agent:
 
 ```bash
 npx skills add KessokuTeaTime/mc-headless-debug@minecraft-headless-debug -g -y
 ```
 
-The skill describes the safe workflow; the CLI and Minecraft bridge provide the actual runtime capability.
+## Releasing
 
-Install the CLI globally and the required runtime adapter in each mod project:
+Run `pnpm release:version 0.1.1` to synchronize package versions, the Skill pin and installer examples. Run `pnpm package:bundle` then `pnpm release:stage v0.1.1`. Verify `SHA256SUMS` in `artifacts/release` before sharing. Commit the version changes and push the matching stable `vX.Y.Z` tag to trigger Build. Protect release tags so only maintainers can create them. Branch builds only upload test artifacts; tag pushes create a GitHub Release without overwriting an existing one.
 
-```bash
-pnpm add -g @mc-headless-debug/cli @mc-headless-debug/mcp
-pnpm add -D @mc-headless-debug/adapter-minecraft-java-1.21.1
-# or
-pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.1.2
-# or
-pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.2
-# or
-pnpm add -D @mc-headless-debug/adapter-minecraft-java-26.3
-```
+The online Skill archive contains only instructions and the bootstrap script. It fetches the exact GitHub Release installer and checks the GitHub asset digest. Use the portable archive for offline setup. Extract the new Skill version to upgrade its pin.
+
+Only the unified `mc-headless-debug` tarball goes to npm. For first publication an authorized maintainer must publish the checked archive with `npm publish --access public ./mc-headless-debug-0.1.0.tgz`. Configure npm trusted publishing for this repository, `build.yml` and environment `npm`, then set repository variable `MCHD_PUBLISH_NPM=true` for subsequent releases. Leave it unset for GitHub-only distribution. If npm fails, rerun only the failed job.
 
 ## Security
 

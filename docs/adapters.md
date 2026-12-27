@@ -41,6 +41,8 @@ export function createAdapter(): RuntimeAdapter;
 
 Published packages must expose each adapter entry through both `import` and `default` export conditions so project-local resolution works from the installed CLI.
 
+`mchd adapter list --bundled` lists the installed distribution without reading a project. `mchd adapter list` reads the project's mapping. A project-installed package takes precedence over the bundled copy. Only matching built-in IDs and package names use distribution lookup; custom package names and explicit paths resolve from the project. An error while importing an adapter is reported, not retried with another copy.
+
 Its manifest is data:
 
 ```json

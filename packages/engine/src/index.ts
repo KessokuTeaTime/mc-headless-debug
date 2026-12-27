@@ -95,9 +95,10 @@ export class AdapterRegistry {
 
 export async function loadAdapter(
   specifier: string,
-  projectRoot = process.cwd()
+  projectRoot = process.cwd(),
+  distributionRoot?: string
 ): Promise<RuntimeAdapter> {
-  const resolvedSpecifier = resolveAdapterSpecifier(specifier, projectRoot);
+  const resolvedSpecifier = resolveAdapterSpecifier(specifier, projectRoot, distributionRoot);
   const module = await import(resolvedSpecifier) as Partial<AdapterModule>;
   if (typeof module.createAdapter !== 'function') {
     throw new Error(`Adapter module does not export createAdapter(): ${specifier}`);
@@ -113,10 +114,12 @@ export async function loadAdapter(
   return adapter;
 }
 
-function resolveAdapterSpecifier(specifier: string, projectRoot: string): string {
+function resolveAdapterSpecifier(specifier: string, projectRoot: string, distributionRoot?: string): string {
   if (specifier.startsWith('.') || isAbsolute(specifier)) {
     return pathToFileURL(resolve(projectRoot, specifier)).href;
   }
   const require = createRequire(resolve(projectRoot, 'package.json'));
-  return pathToFileURL(require.resolve(specifier)).href;
+  // Resolve before importing: a broken local adapter must not be retried against another installation.
+  const paths = distributionRoot ? [projectRoot, distributionRoot] : [projectRoot];
+  return pathToFileURL(require.resolve(specifier, { paths })).href;
 }

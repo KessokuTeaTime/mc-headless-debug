@@ -8,17 +8,22 @@
     "node": ">=24"
   },
   "scripts": {
+    "release:version": "node .github/scripts/release.mjs bump",
+    "release:stage": "node .github/scripts/release.mjs stage",
     "build": "pnpm --recursive build",
     "build:bridges": "pnpm --filter @mc-headless-debug/adapter-minecraft-java-1.21.1 --filter @mc-headless-debug/adapter-minecraft-java-26.1.2 --filter @mc-headless-debug/adapter-minecraft-java-26.2 --filter @mc-headless-debug/adapter-minecraft-java-26.3 run build:bridge",
     "check": "pnpm --recursive check",
     "test": "pnpm --recursive test",
+    "package:bundle": "pnpm build && pnpm build:bridges && pnpm package:smoke",
     "package:smoke": "node .github/scripts/package-smoke.mjs",
     "dev": "pnpm --filter @mc-headless-debug/cli dev"
   },
   "devDependencies": {
+    "@mc-headless-debug/adapter-minecraft-java-1.21.1": "workspace:*",
     "@mc-headless-debug/adapter-minecraft-java-26.1.2": "workspace:*",
     "@mc-headless-debug/adapter-minecraft-java-26.2": "workspace:*",
     "@mc-headless-debug/adapter-minecraft-java-26.3": "workspace:*",
+    "@mc-headless-debug/mcp": "workspace:*",
     "@types/node": "24.10.13",
     "tsx": "4.23.1",
     "typescript": "7.0.2",

@@ -120,6 +120,7 @@ export interface MinecraftAdapterSpec {
 }
 
 interface AdapterOptions extends BackendOptions {
+  cacheDirectory?: string;
   build?: boolean;
   bridgeOnly?: boolean;
   audioCapture?: boolean;
@@ -242,9 +243,9 @@ async function prepare(
   const bridge = await prepareBridge(spec, loader);
   await copyFile(bridge, join(modsDirectory, 'mchd-bridge.jar'));
 
-  const cache = process.env.MCHD_CACHE_DIR
-    ? resolve(process.env.MCHD_CACHE_DIR)
-    : join(context.projectRoot, '.mchd', 'cache');
+  const cache = options.cacheDirectory
+    ? resolve(context.projectRoot, options.cacheDirectory)
+    : resolve(process.env.MCHD_CACHE_DIR || join(context.projectRoot, '.mchd', 'cache'));
   const hmcJar = join(runtimeDirectory, HMC_FILENAME);
   const launcherCache = join(cache, 'launcher');
   await stageJar(launcherCache, HMC_URL, hmcJar, 'HeadlessMC', context.signal);

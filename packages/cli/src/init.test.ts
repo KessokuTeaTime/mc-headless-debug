@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { readProjectConfig, readScenario } from './config.js';
 import { initializeProject, smoke } from './init.js';
+import { onboard } from './probe.js';
 
 const roots: string[] = [];
 async function project() {
@@ -56,6 +57,31 @@ it('refuses to write through a linked scenarios directory', async () => {
   await symlink(other, join(root, 'scenarios'), 'junction');
   await expect(initializeProject(root)).rejects.toThrow('symlink');
   expect(await readdir(other)).toEqual([]);
+});
+
+it('keeps an existing configuration authoritative and does not launch a failed preflight', async () => {
+  const directory = await project();
+  await initializeProject(directory, { adapter: 'minecraft-java/26.3/fabric', backend: 'native', mods: ['gone.jar'] });
+  const before = await readdir(directory, { recursive: true });
+  const result = await onboard({ directory, run: true });
+  expect(result).toMatchObject({ route: 'smoke', ready: false, config: join(directory, 'mchd.config.yaml') });
+  expect(result.checks).toContainEqual(expect.objectContaining({ name: 'Mod', status: 'error', detail: expect.stringContaining('gone.jar') }));
+  await expect(onboard({ directory, loader: 'neoforge' })).rejects.toThrow('Use --probe');
+  expect(await readdir(directory, { recursive: true })).toEqual(before);
+  await rm(join(directory, 'scenarios/smoke-suite.yaml'));
+  const missing = await onboard({ directory });
+  expect(missing.checks).toContainEqual(expect.objectContaining({ name: 'Smoke suite', status: 'error' }));
+});
+
+it('never silently replaces an invalid config with a probe, and permits an explicit external run', async () => {
+  const directory = await project();
+  const output = join(await project(), 'runs');
+  await writeFile(join(directory, 'mchd.config.yaml'), 'invalid config');
+  await expect(onboard({ directory })).rejects.toThrow();
+  const planned = await onboard({ directory, probe: true, output, adapter: 'minecraft-java/26.3/fabric', bridgeOnly: true });
+  expect(planned).toMatchObject({ route: 'probe', backend: 'docker', adapter: 'minecraft-java/26.3/fabric' });
+  expect(await readdir(directory)).toEqual(['mchd.config.yaml']);
+  await expect(readdir(output)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('writes a debug-ready project but refuses to launch when preflight fails', async () => {

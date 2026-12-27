@@ -2,8 +2,8 @@
 
 import { Command } from 'commander';
 import { execa } from 'execa';
-import { silentAudioEnvironment } from '@mc-headless-debug/engine';
-import { readFile } from 'node:fs/promises';
+import { loadAdapter, silentAudioEnvironment } from '@mc-headless-debug/engine';
+import { readFile, stat } from 'node:fs/promises';
 import { diagnose } from './diagnosis.js';
 import { warmup } from './warmup.js';
 import { captureBurst } from './burst.js';
@@ -11,10 +11,11 @@ import {
   adapterIdSchema,
   rpcMethodSchema
 } from '@mc-headless-debug/protocol';
-import { loadConfiguredAdapter } from './adapters.js';
+import { bundledAdapters, loadConfiguredAdapter } from './adapters.js';
 import { readProjectConfig, readScenario } from './config.js';
 import { runDoctor } from './doctor.js';
 import { initializeAdapter, initializeProject, smoke } from './init.js';
+import { onboard, probe } from './probe.js';
 import { RpcClient } from './rpc-client.js';
 import { runRuntime } from './runtime.js';
 import { runScenarioFile } from './scenario-runner.js';
@@ -42,7 +43,12 @@ import { readTargetConfig, type TargetOptions } from './target.js';
 const program = new Command()
   .name('mchd')
   .description('Headless Minecraft client control for developers and coding agents')
-  .version('0.1.0');
+  .version(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version);
+
+program.command('mcp').description('Start the bundled MCP server on stdio').action(async () => {
+  // Only the distribution provides this host. It imports the CLI itself and takes over stdio on load.
+  await import(import.meta.resolve('@mc-headless-debug/mcp/dist/server.js'));
+});
 
 program.command('skill').description('Print the agent workflow shipped with this CLI').action(async()=>{
   process.stdout.write(await readFile(new URL(import.meta.url.endsWith('.ts') ? '../../../skills/minecraft-headless-debug/SKILL.md' : './SKILL.md', import.meta.url),'utf8'));
@@ -202,17 +208,23 @@ const adapter = program.command('adapter')
 
 adapter.command('list')
   .option('-c, --config <file>', 'configuration file', 'mchd.config.yaml')
-  .action(async (options: { config: string }) => {
-    const config = await readProjectConfig(options.config);
-    for (const id of Object.keys(config.adapters).sort()) {
-      const value = await loadConfiguredAdapter(config, {
-        ...config.runtime,
-        adapter: id
-      });
-      process.stdout.write(
-        `${value.manifest.id}\t${value.manifest.displayName}\n`
-      );
+  .option('--bundled', 'list installed built-in adapters without a project')
+  .option('--json', 'report version and adapter IDs for installation checks')
+  .action(async (options: { config: string; bundled?: boolean; json?: boolean }) => {
+    const config = options.bundled ? undefined : await readProjectConfig(options.config);
+    const ids = Object.keys(config?.adapters ?? bundledAdapters).sort();
+    for (const id of ids) {
+      const { manifest } = config
+        ? await loadConfiguredAdapter(config, { ...config.runtime, adapter: id })
+        : await loadAdapter(bundledAdapters[id]!, import.meta.dirname);
+      if (!config && options.json) {
+        const entry = import.meta.resolve(bundledAdapters[id]!);
+        const jar = new URL(`../bridge/${manifest.target.loader}.jar`, entry);
+        if (manifest.id !== id || !(await stat(jar)).size) throw new Error(`Incomplete adapter ${id}`);
+      }
+      if (!options.json) process.stdout.write(`${manifest.id}\t${manifest.displayName}\n`);
     }
+    if (options.json) console.log(JSON.stringify({ version: program.version(), adapters: ids }));
   });
 
 adapter.command('inspect')
@@ -269,7 +281,41 @@ program.command('init')
   .action(async (directory: string, options) => {
     const result=await initializeProject(directory, options);
     if(options.preview)console.log(JSON.stringify(result,null,2));
-    else console.log(`Initialized ${result.config.runtime.adapter} in ${result.directory}\nAdapter installation: ${result.install}\nRun mchd smoke in the project directory.`);
+    else console.log(`Initialized ${result.config.runtime.adapter} in ${result.directory}\nRun mchd doctor --json, then mchd smoke in the project directory.`);
+  });
+
+const onboarding = program.command('onboard [directory]')
+  .description('Preflight a trusted project and select configured smoke or an external Docker probe')
+  .option('-c, --config <file>', 'use this config relative to the project directory')
+  .option('--probe', 'ignore any existing config and use an external workspace')
+  .option('--run', 'launch only after successful preflight')
+  .action(async (directory, options) => {
+    const result = await onboard({ directory, ...options });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ready || ('passed' in result && !result.passed)) process.exitCode = 1;
+  });
+
+const probing = program.command('probe [directory]')
+  .description('Test a mod from an external workspace without initializing the source project')
+  .option('--backend <name>', 'docker (default), native, macos, actions or wsl');
+
+for (const command of [onboarding, probing]) command
+  .option('--loader <name>', 'select fabric or neoforge for Gradle detection')
+  .option('--adapter <id>', 'explicit adapter for --mods or --bridge-only')
+  .option('--mods <paths...>', 'prebuilt JARs relative to the source directory')
+  .option('--bridge-only', 'test an explicit adapter without a mod')
+  .option('--build', 'run the trusted Gradle wrapper in a temporary source copy')
+  .option('--scenario <file>', 'run an additional scenario after the HUD smoke, relative to the source')
+  .option('--output <directory>', 'external parent for private workspaces (default: ~/.mchd/probes)')
+  .option('--debug', 'enable JDI in the prepared workspace')
+  .option('--audio', 'enable silent game audio capture');
+
+probing.option('--preview', 'show the plan without writing files, building or launching')
+  .option('--prepare-only', 'prepare a reusable external config without launching Minecraft')
+  .action(async (directory, options) => {
+    const result = await probe({ directory, ...options });
+    console.log(JSON.stringify(result, null, 2));
+    if (result.mode === 'run' && !result.passed) process.exitCode = 1;
   });
 
 program.command('smoke').description('Check prerequisites, run the initialized smoke suite and clean up')

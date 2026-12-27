@@ -12,7 +12,7 @@ import {
   regress, regressionSchema, network, networkSchema, consistency, consistencySchema,
   lab, labSchema, behavior, behaviorSchema, cause, causeSchema,
   inquire, inquirySchema,
-  initializeProject, initSchema, smoke,
+  initializeProject, initSchema, smoke, probe, probeSchema, onboard, onboardSchema,
   focus, focusSchema,
   audio, audioSchema,
   service, serviceSchema,
@@ -64,7 +64,7 @@ const inputEventSchema = z.discriminatedUnion('type', [
 
 const server = new McpServer({
   name: 'mc-headless-debug',
-  version: '0.1.0'
+  version: JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version
 });
 
 server.registerTool('minecraft_clock', {
@@ -345,6 +345,22 @@ server.registerTool('minecraft_init', {
   description:'Preview a project configuration without launching Gradle. Set preview:false only to create new files in a trusted project.',
   inputSchema:{...initSchema.shape,directory:z.string().default('.'),preview:z.boolean().default(true)}
 },async ({directory,...options})=>({content:[{type:'text',text:JSON.stringify(await initializeProject(directory,options))}]}));
+
+server.registerTool('minecraft_onboard', {
+  description: 'Preflight a trusted mod. Select its configured smoke suite or an external Docker probe. Set probe:true to ignore existing config. No build or game launch unless run:true.',
+  inputSchema: onboardSchema.shape,
+}, async input => {
+  const result = await onboard(input);
+  return { isError: !result.ready || ('passed' in result && !result.passed), content: [{ type: 'text', text: JSON.stringify(result) }] };
+});
+
+server.registerTool('minecraft_probe', {
+  description: 'Preview an external mod test without changing the source project. Set preview:false to run a disposable Docker smoke test or prepareOnly:true with preview:false to just stage it. Use build:true only for a trusted Gradle wrapper. Optional scenario runs after world creation.',
+  inputSchema: { ...probeSchema.shape, preview: z.boolean().default(true) },
+}, async input => {
+  const result = await probe(input);
+  return { isError: result.mode === 'run' && !result.passed, content: [{ type: 'text', text: JSON.stringify(result) }] };
+});
 
 server.registerTool('minecraft_smoke', {
   description:'Check the trusted initialized project, launch a disposable client, run its smoke suite and clean up.',

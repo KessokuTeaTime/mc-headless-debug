@@ -85,7 +85,7 @@ side = "CLIENT"
     );
   });
 
-  it('explains how to install a missing bundled adapter package', async () => {
+  it('gives the bundled module mapping when the adapter is not configured', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'mchd-doctor-'));
     temporaryDirectories.push(directory);
     const config = join(directory, 'mchd.config.yaml');
@@ -109,7 +109,7 @@ adapters: {}
         name: 'Adapter',
         status: 'error',
         detail: expect.stringContaining(
-          'Install @mc-headless-debug/adapter-minecraft-java-26.3 and map adapters["minecraft-java/26.3/neoforge"]',
+          'Set adapters["minecraft-java/26.3/neoforge"] to "@mc-headless-debug/adapter-minecraft-java-26.3/neoforge"',
         ),
       }),
     );

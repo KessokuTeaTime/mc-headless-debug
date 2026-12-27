@@ -1,8 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectGradle } from './gradle-project.js';
+import { readProjectConfig, readScenario } from './config.js';
+import { onboard, probe } from './probe.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -170,6 +172,89 @@ fabric-api = { group = "net.fabricmc.fabric-api", name = "fabric-api", version.r
     await jar(root, 'build/libs/demo-a.jar', 'fabric.mod.json', metadata);
     await jar(root, 'fabric/build/libs/demo-b.jar', 'fabric.mod.json', metadata);
     await expect(detectGradle(root, 'fabric')).rejects.toThrow('Multiple built fabric JARs');
+  });
+});
+
+describe('external mod probes', () => {
+  it('stages an independent snapshot and test without reading or replacing project state', async () => {
+    const directory = await fixture();
+    const output = join(await fixture(), 'runs');
+    vi.stubEnv('MCHD_CACHE_DIR', '');
+    const primary = JSON.stringify({ id: 'demo', depends: { helper: '*' } });
+    await jar(directory, 'build/libs/demo.jar', 'fabric.mod.json', primary);
+    await jar(directory, 'mods/helper.jar', 'fabric.mod.json', JSON.stringify({ id: 'helper' }));
+    await put(directory, 'mchd.config.yaml', 'not a configuration');
+    await put(directory, 'scenarios/smoke.yaml', 'existing scenario');
+    await put(directory, '.mchd/token', 'untouched');
+    await put(directory, 'check.yaml', 'schemaVersion: 1\nname: health\nsteps: [{call: player.get}]');
+    const before = (await readdir(directory, { recursive: true })).sort();
+    const request = { directory, output, scenario: 'check.yaml', prepareOnly: true, audio: true };
+    const [a, b] = await Promise.all([probe(request), probe(request)]);
+    if (a.mode !== 'prepared' || b.mode !== 'prepared') throw new Error('Expected prepared workspaces');
+    expect(a.workspace).not.toBe(b.workspace);
+    expect((await readdir(directory, { recursive: true })).sort()).toEqual(before);
+    expect(await readFile(join(directory, '.mchd/token'), 'utf8')).toBe('untouched');
+    expect(await readFile(join(directory, 'mchd.config.yaml'), 'utf8')).toBe('not a configuration');
+    expect(await readFile(join(directory, 'scenarios/smoke.yaml'), 'utf8')).toBe('existing scenario');
+    const config = await readProjectConfig(a.config);
+    expect(config.projectRoot).toBe(await realpath(a.workspace));
+    expect(config.runtime).toMatchObject({ backend: 'docker', options: {
+      build: false, audioCapture: true, mods: ['mods/demo.jar', 'mods/helper.jar'],
+      cacheDirectory: join(await realpath(output), 'cache'),
+    } });
+    const copied = await readScenario(join(a.workspace, 'scenarios/probe.yaml'));
+    expect(copied.steps).toMatchObject([{ call: 'player.get' }]);
+    const jarBytes = await readFile(join(directory, 'build/libs/demo.jar'));
+    await put(directory, 'build/libs/demo.jar', 'new build');
+    expect(await readFile(join(a.workspace, 'mods/demo.jar'))).toEqual(jarBytes);
+  });
+
+  it('blocks an agent launch before staging when the runtime JAR or build JDK is missing', async () => {
+    const directory = await fixture();
+    const output = join(await fixture(), 'agent-runs');
+    await put(directory, 'src/main/resources/fabric.mod.json', '{"id":"demo"}');
+    await put(directory, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew', '');
+    const result = await onboard({ directory, output, run: true });
+    expect(result).toMatchObject({ route: 'probe', ready: false, needsBuild: true });
+    expect(result.checks).toContainEqual(expect.objectContaining({ name: 'Build', status: 'error' }));
+    vi.stubEnv('JAVA_HOME', join(directory, 'missing-jdk'));
+    const build = await onboard({ directory, output, build: true, run: true });
+    expect(build.checks).toContainEqual(expect.objectContaining({ name: 'Build Java', status: 'error' }));
+    await expect(readdir(output)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not build on preview or silently run Gradle when no JAR exists', async () => {
+    const directory = await fixture();
+    const output = join(await fixture(), 'preview');
+    await put(directory, 'src/main/resources/fabric.mod.json', '{"id":"sample"}');
+    await expect(probe({ directory, output, build: true, preview: true })).resolves.toMatchObject({
+      mode: 'preview', build: true, adapter: 'minecraft-java/26.3/fabric',
+    });
+    await expect(probe({ directory, output })).rejects.toThrow('--build');
+    await expect(readdir(output)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects output and cache paths routed into the source through a directory link', async () => {
+    const directory = await fixture();
+    const base = await fixture();
+    const alias = join(base, 'alias');
+    await symlink(directory, alias, 'junction');
+    const options = { directory, adapter: 'minecraft-java/26.3/fabric', bridgeOnly: true, prepareOnly: true };
+    await expect(probe({ ...options, output: directory })).rejects.toThrow('outside');
+    await expect(probe({ ...options, output: join(alias, 'subdir', 'runs') })).rejects.toThrow('outside');
+    vi.stubEnv('MCHD_CACHE_DIR', join(alias, 'cache'));
+    await expect(probe({ ...options, output: join(base, 'out') })).rejects.toThrow('outside');
+    expect((await readdir(directory)).sort()).toEqual(['gradle', 'gradle.properties']);
+  });
+
+  it('removes partially staged workspaces instead of overwriting duplicate mod filenames', async () => {
+    const directory = await fixture();
+    const output = join(await fixture(), 'runs');
+    await put(directory, 'old/test.jar', 'one');
+    await put(directory, 'new/test.jar', 'two');
+    await expect(probe({ directory, output, adapter: 'minecraft-java/26.3/fabric',
+      mods: ['old/test.jar', 'new/test.jar'], prepareOnly: true })).rejects.toThrow('Duplicate');
+    expect(await readdir(output)).toEqual([]);
   });
 });
 

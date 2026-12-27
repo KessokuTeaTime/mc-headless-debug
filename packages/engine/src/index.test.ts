@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RuntimeAdapter } from './index.js';
@@ -35,6 +35,30 @@ describe('AdapterRegistry', () => {
     const registry = new AdapterRegistry();
     registry.register(adapter);
     expect(registry.require('example/1.0/test-loader')).toBe(adapter);
+  });
+
+  it('prefers a project package and never hides an import failure with the distribution copy', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mchd-resolve-'));
+    try {
+      const project = join(root, 'project');
+      const distribution = join(root, 'distribution');
+      const installed = join(distribution, 'node_modules', 'test-adapter');
+      const local = join(project, 'node_modules', 'test-adapter');
+      await mkdir(installed, { recursive: true });
+      const entry = `exports.createAdapter = () => ({ manifest: ${JSON.stringify(adapter.manifest)} });`;
+      await writeFile(join(installed, 'index.js'), entry);
+      const bundled = await loadAdapter('test-adapter', root, distribution);
+      expect(bundled.manifest.id).toBe(adapter.manifest.id);
+      await mkdir(local, { recursive: true });
+      await writeFile(join(local, 'index.js'), entry.replace('Example adapter', 'Local adapter'));
+      const override = await loadAdapter('test-adapter', project, distribution);
+      expect(override.manifest.displayName).toBe('Local adapter');
+      await writeFile(join(local, 'broken.js'), `require('./absent.cjs');`);
+      await writeFile(join(installed, 'broken.js'), entry);
+      await expect(loadAdapter('test-adapter/broken', project, distribution)).rejects.toThrow('absent.cjs');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('loads a project-local adapter module without knowing its target', async () => {

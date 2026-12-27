@@ -6,18 +6,27 @@ import type {
   Scenario
 } from '@mc-headless-debug/protocol';
 
+export const minecraftVersions = ['1.21.1', '26.1.2', '26.2', '26.3'];
+export const bundledAdapters = Object.fromEntries(
+  minecraftVersions.flatMap(version => ['fabric', 'neoforge'].map(loader => [
+    `minecraft-java/${version}/${loader}`,
+    `@mc-headless-debug/adapter-minecraft-java-${version}/${loader}`,
+  ]))
+);
+
 export async function loadConfiguredAdapter(
   config: ProjectConfig,
   runtime: RuntimeConfig = config.runtime
 ): Promise<RuntimeAdapter> {
   const specifier = config.adapters[runtime.adapter];
+  const bundled = bundledAdapters[runtime.adapter];
   if (!specifier) {
-    throw new Error(
-      `Adapter ${runtime.adapter} is not configured. `
-      + 'Add its package or file path under adapters in mchd.config.yaml.'
-    );
+    const hint = bundled ? `Set adapters["${runtime.adapter}"] to "${bundled}"`
+      : 'Add its package or file path under adapters';
+    throw new Error(`Adapter ${runtime.adapter} is not configured. ${hint} in mchd.config.yaml.`);
   }
-  const adapter = await loadAdapter(specifier, resolve(config.projectRoot));
+  const adapter = await loadAdapter(specifier, resolve(config.projectRoot),
+    specifier === bundled ? import.meta.dirname : undefined);
   if (adapter.manifest.id !== runtime.adapter) {
     throw new Error(
       `Adapter ID mismatch: config requested ${runtime.adapter}, `
