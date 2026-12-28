@@ -33,6 +33,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm check
           pnpm test
+          pnpm adapter:test
           pnpm build
       - name: Verify JVM breakpoints and incremental class replacement
         run: node .github/scripts/debug-smoke.mjs

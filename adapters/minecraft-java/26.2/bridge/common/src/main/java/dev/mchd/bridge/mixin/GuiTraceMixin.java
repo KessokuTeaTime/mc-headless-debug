@@ -38,6 +38,7 @@ public abstract class GuiTraceMixin {
 
     @Inject(method = {
         "blitSprite(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIII)V",
+        "blitSprite(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIIII)V",
         "blitSprite(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIII)V"
     }, remap = false, at = @At("HEAD"))
     private void mchd$sprite(@Coerce Object pipeline, Identifier id, int x, int y, int width, int height, int color, CallbackInfo ci) {
@@ -46,6 +47,7 @@ public abstract class GuiTraceMixin {
 
     @Inject(method = {
         "blitSprite(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIIIIIII)V",
+        "blitSprite(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIIIIIIII)V",
         "blitSprite(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIIIIIII)V"
     }, remap = false, at = @At("HEAD"))
     private void mchd$portion(@Coerce Object pipeline, Identifier id, int sw, int sh, int u, int v, int x, int y, int width, int height, int color, CallbackInfo ci) {
@@ -55,6 +57,7 @@ public abstract class GuiTraceMixin {
 
     @Inject(method = {
         "innerBlit(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIIFFFFI)V",
+        "innerBlit(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIIIFFFFI)V",
         "innerBlit(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIIIFFFFI)V"
     }, remap = false, at = @At("HEAD"))
     private void mchd$texture(@Coerce Object pipeline, Identifier id, int x, int right, int y, int bottom, float u0, float u1, float v0, float v1, int color, CallbackInfo ci) {

@@ -20,6 +20,9 @@ importers:
       '@mc-headless-debug/adapter-minecraft-java-26.3':
         specifier: workspace:*
         version: link:packages/adapter-minecraft-java-26.3
+      '@mc-headless-debug/adapter-minecraft-java-26.4.1':
+        specifier: workspace:*
+        version: link:packages/adapter-minecraft-java-26.4.1
       '@mc-headless-debug/mcp':
         specifier: workspace:*
         version: link:packages/mcp
@@ -55,6 +58,12 @@ importers:
         version: link:../adapter-minecraft-java-runtime
 
   packages/adapter-minecraft-java-26.3:
+    dependencies:
+      '@mc-headless-debug/adapter-minecraft-java-runtime':
+        specifier: workspace:*
+        version: link:../adapter-minecraft-java-runtime
+
+  packages/adapter-minecraft-java-26.4.1:
     dependencies:
       '@mc-headless-debug/adapter-minecraft-java-runtime':
         specifier: workspace:*

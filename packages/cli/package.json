@@ -1,6 +1,6 @@
 {
   "name": "@mc-headless-debug/cli",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "bin": {
     "mchd": "./dist/cli.js"

@@ -9,12 +9,12 @@ Use `mchd` to reproduce a bug, inspect a running client or run a regression test
 You'll need Node.js 24+ with npm and Docker running Linux containers. Download the CLI archive and its `.sha256` file from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest), then run:
 
 ```sh
-shasum -a 256 -c mc-headless-debug-0.4.0.tgz.sha256
-npm install -g --offline --ignore-scripts ./mc-headless-debug-0.4.0.tgz
+shasum -a 256 -c mc-headless-debug-0.5.0.tgz.sha256
+npm install -g --offline --ignore-scripts ./mc-headless-debug-0.5.0.tgz
 mchd --version
 ```
 
-The archive includes all eight adapters and their Java bridges. The first game launch needs network access to download Minecraft and prepare the Docker image.
+The archive includes all listed adapters and their Java bridges. The first game launch needs network access to download Minecraft and prepare the Docker image.
 
 To download the game and loader while your mod builds, run `mchd prefetch --adapter minecraft-java/26.3/fabric` in another terminal. This prepares the Docker cache without opening a game or reading the mod project. Subsequent projects using the same runtime share the installation.
 
@@ -99,12 +99,15 @@ If `mchd` is already on your PATH, add this to your MCP client configuration:
 
 ## Supported versions
 
+For versions outside the bundled matrix, maintainers can [generate and test a local adapter](docs/adapters.md#try-a-new-minecraft-release) from a source checkout.
+
 | Minecraft Java | JDK | Fabric Loader | NeoForge |
 | --- | ---: | --- | --- |
 | 1.21.1 | 21 | 0.19.3 | 21.1.243 |
 | 26.1.2 | 25 | 0.19.3 | 26.1.2.86 |
 | 26.2 | 25 | 0.19.3 | 26.2.0.32-beta |
 | 26.3 | 25 | 0.20.1 | 26.3.0.119 |
+| 26.4.1 | 25 | 0.20.1 | 26.4.1.7-beta |
 
 Docker supplies the game JVM. For [source debugging](docs/reference.md#jvm-source-debugger), set `JAVA_HOME` to a local JDK 21+ with `jdk.jdi`.
 

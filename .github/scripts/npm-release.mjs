@@ -75,7 +75,7 @@ try {
     const cli = join(dir, 'node_modules', name, 'bin', 'mchd.js');
     const inventory = JSON.parse(execFileSync(process.execPath, [cli, 'adapter', 'list', '--bundled', '--json'], { cwd: dir }));
     assert.equal(inventory.version, version);
-    assert.equal(inventory.adapters.length, 8);
+    assert.equal(inventory.adapters.length, 10);
     console.log(`Verified npm install of ${name}@${version} against GitHub Release ${tag}`);
   }
 } finally {

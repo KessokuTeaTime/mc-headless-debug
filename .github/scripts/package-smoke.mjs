@@ -67,7 +67,7 @@ try {
     'package/runtime/docker/entrypoint.sh',
   ]);
 
-  const versions = ['1.21.1', '26.1.2', '26.2', '26.3'];
+  const versions = ['1.21.1', '26.1.2', '26.2', '26.3', '26.4.1'];
   for (const version of versions) {
     await requireEntries(packed, `@mc-headless-debug/adapter-minecraft-java-${version}`, [
       'package/bridge/fabric.jar',

@@ -6,7 +6,7 @@ import type {
   Scenario
 } from '@mc-headless-debug/protocol';
 
-export const minecraftVersions = ['1.21.1', '26.1.2', '26.2', '26.3'];
+export const minecraftVersions = ['1.21.1', '26.1.2', '26.2', '26.3', '26.4.1'];
 export const bundledAdapters = Object.fromEntries(
   minecraftVersions.flatMap(version => ['fabric', 'neoforge'].map(loader => [
     `minecraft-java/${version}/${loader}`,

@@ -81,8 +81,7 @@ final class WorldCheckpoint {
                     if (n < 1 || n > 16) throw new IllegalArgumentException("Region dimensions must be 1..16");
                 }
                 checkRegion(level, origin, size);
-                template = new StructureTemplate();
-                BridgeRuntime.captureRegion(template, level, origin, size);
+                template = BridgeRuntime.captureRegion(level, origin, size);
             }
         }
         return new Snapshot(new WeakReference<>(level), player.getUUID(), pose, items,

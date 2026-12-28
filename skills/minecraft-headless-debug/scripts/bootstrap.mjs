@@ -11,7 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 
 // The Skill and the distribution are versioned together. Never install a floating latest.
-const pinned = '0.4.0';
+const pinned = '0.5.0';
 const home = resolve(process.env.MCHD_AGENT_HOME || join(homedir(), '.mchd', 'tools'));
 const windows = process.platform === 'win32';
 const packageName = 'mc-headless-debug';
@@ -45,7 +45,7 @@ function healthy(tool, version) {
       encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
     const installed = JSON.parse(report);
-    return installed.version === version && installed.adapters?.length >= 8;
+    return installed.version === version && installed.adapters?.length >= 10;
   } catch {
     return false;
   }

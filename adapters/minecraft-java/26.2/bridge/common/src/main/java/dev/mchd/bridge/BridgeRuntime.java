@@ -77,9 +77,9 @@ final class BridgeRuntime {
         player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket(slot));
     }
 
-    static void captureRegion(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate template,
+    static net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate captureRegion(
             net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos origin, net.minecraft.core.Vec3i size) {
-        template.fillFromWorld(level, origin, size, true, List.of());
+        return BridgeApi.captureRegion(level, origin, size);
     }
 
 	private static final Pattern SAFE_SCREENSHOT_NAME =
@@ -662,9 +662,9 @@ final class BridgeRuntime {
 		this.inputSequences.clear();
 		this.scheduledActions.clear();
 		KeyMapping.releaseAll();
-		if (minecraft.mouseHandler.isLeftPressed()) releaseMouseButton(minecraft, 0);
-		if (minecraft.mouseHandler.isRightPressed()) releaseMouseButton(minecraft, 1);
-		if (minecraft.mouseHandler.isMiddlePressed()) releaseMouseButton(minecraft, 2);
+		for (int button = 0; button < 3; button++) {
+			if (BridgeApi.pressed(minecraft.mouseHandler, button)) releaseMouseButton(minecraft, button);
+		}
 		minecraft.mouseHandler.releaseMouse();
 	}
 
@@ -761,13 +761,13 @@ final class BridgeRuntime {
 	private JsonObject inputState(Minecraft minecraft) {
 		var window = minecraft.getWindow();
 		JsonObject result = new JsonObject();
-		result.addProperty("x", minecraft.mouseHandler.xpos());
-		result.addProperty("y", minecraft.mouseHandler.ypos());
+		result.addProperty("x", BridgeApi.x(minecraft.mouseHandler));
+		result.addProperty("y", BridgeApi.y(minecraft.mouseHandler));
 		result.addProperty("guiX", minecraft.mouseHandler.getScaledXPos(window));
 		result.addProperty("guiY", minecraft.mouseHandler.getScaledYPos(window));
-		result.addProperty("leftPressed", minecraft.mouseHandler.isLeftPressed());
-		result.addProperty("middlePressed", minecraft.mouseHandler.isMiddlePressed());
-		result.addProperty("rightPressed", minecraft.mouseHandler.isRightPressed());
+		result.addProperty("leftPressed", BridgeApi.pressed(minecraft.mouseHandler, 0));
+		result.addProperty("middlePressed", BridgeApi.pressed(minecraft.mouseHandler, 2));
+		result.addProperty("rightPressed", BridgeApi.pressed(minecraft.mouseHandler, 1));
 		result.addProperty("grabbed", minecraft.mouseHandler.isMouseGrabbed());
 		result.addProperty("sneak", minecraft.options.keyShift.isDown());
 		result.addProperty("windowWidth", window.getScreenWidth());
@@ -852,7 +852,7 @@ final class BridgeRuntime {
 					NativeInput.key(
 							requiredInt(event, "key"),
 							optionalInt(event, "scancode", 0),
-							optionalInt(event, "modifiers", 0)
+							optionalInt(event, "modifiers", 0), inputAction(event, true) == 2
 					)
 			);
 			case "text" -> {
@@ -1152,7 +1152,7 @@ final class BridgeRuntime {
 					widget.addProperty("width", width);
 					widget.addProperty("height", height);
 					widget.addProperty("active", abstractWidget.active);
-					widget.addProperty("visible", abstractWidget.visible);
+					widget.addProperty("visible", BridgeApi.visible(abstractWidget));
 					widget.addProperty("hovered", abstractWidget.isHovered());
 					widget.addProperty("ref", this.reference(
 							screen,
@@ -1178,7 +1178,7 @@ final class BridgeRuntime {
 					(AbstractContainerScreenAccessor) containerScreen;
 			int left = accessor.mchd$getLeftPos();
 			int top = accessor.mchd$getTopPos();
-			var hoveredSlot = accessor.mchd$getHoveredSlot();
+			var hoveredSlot = BridgeApi.hoveredSlot(accessor);
 			var menuSlots = containerScreen.getMenu().slots;
 			for (int index = 0; index < menuSlots.size(); index++) {
 				var slot = menuSlots.get(index);
@@ -1331,7 +1331,7 @@ final class BridgeRuntime {
 		KeyEvent event = NativeInput.key(
 				requiredInt(params, "key"),
 				optionalInt(params, "scancode", 0),
-				optionalInt(params, "modifiers", 0)
+				optionalInt(params, "modifiers", 0), false
 		);
 		JsonObject result = ok();
 		result.addProperty("handled", screen.keyPressed(event));
@@ -1522,10 +1522,8 @@ final class BridgeRuntime {
 				}
 				int commandResult = 0;
 				for (String command : commands) {
-					commandResult += server.getCommands().getDispatcher().execute(
-							command.startsWith("/") ? command.substring(1) : command,
-							source
-					);
+					commandResult += BridgeApi.execute(server.getCommands(), source,
+							command.startsWith("/") ? command.substring(1) : command);
 				}
 				JsonObject response = ok();
 				response.addProperty("executed", commands.size());

@@ -65,9 +65,11 @@ final class BridgeRuntime {
         player.connection.send(new net.minecraft.network.protocol.game.ClientboundSetCarriedItemPacket(slot));
     }
 
-    static void captureRegion(net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate template,
+    static net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate captureRegion(
             net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos origin, net.minecraft.core.Vec3i size) {
+        var template = new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate();
         template.fillFromWorld(level, origin, size, true, null);
+        return template;
     }
 
     private static final Pattern SAFE_SCREENSHOT_NAME =

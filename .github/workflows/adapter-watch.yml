@@ -1,0 +1,85 @@
+name: Track Minecraft releases
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency: minecraft-upstream
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      game: ${{ steps.track.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+      - run: |
+          corepack enable
+          corepack prepare pnpm@11.15.1 --activate
+          pnpm install --frozen-lockfile
+          pnpm build
+      - id: track
+        run: pnpm adapter:watch --smoke 2>&1 | tee upstream.log
+        shell: bash
+      - if: always() && hashFiles('artifacts/upstream/api.json') != ''
+        run: pnpm adapter:diagnose artifacts/upstream --log upstream.log
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-evidence
+          path: |
+            upstream.log
+            artifacts/upstream/*.json
+            artifacts/upstream/candidate/*.json
+            artifacts/upstream/candidate/artifacts/regression/*/report.json
+      - if: steps.track.outputs.candidate != ''
+        env:
+          GAME: ${{ steps.track.outputs.candidate }}
+        run: |
+          pnpm adapter:promote artifacts/upstream/candidate
+          pnpm build:bridges
+          pnpm check
+          pnpm build
+          pnpm package:smoke
+          git add -N "packages/adapter-minecraft-java-$GAME" "adapters/minecraft-java/$GAME"
+          git diff --binary -- .github/scripts .github/workflows/bridge-smoke.yml README.md docs/adapters.md package.json pnpm-lock.yaml packages/cli/src/adapters.ts skills/minecraft-headless-debug/scripts/bootstrap.mjs "packages/adapter-minecraft-java-$GAME" "adapters/minecraft-java/$GAME" > adapter.patch
+      - if: steps.track.outputs.candidate != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: adapter-patch
+          path: adapter.patch
+  review:
+    needs: inspect
+    if: needs.inspect.outputs.game != '' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: adapter-patch
+          path: ${{ runner.temp }}
+      - run: git apply --index "$RUNNER_TEMP/adapter.patch"
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/minecraft-${{ needs.inspect.outputs.game }}
+          title: 'Add Minecraft ${{ needs.inspect.outputs.game }} adapters'
+          commit-message: 'feat(adapters): support Minecraft ${{ needs.inspect.outputs.game }}'
+          draft: true
+          body: 'Review the [API diff and dual-loader evidence](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) before merging.'

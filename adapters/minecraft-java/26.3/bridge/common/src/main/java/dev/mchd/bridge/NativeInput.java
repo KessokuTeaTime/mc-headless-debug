@@ -8,11 +8,11 @@ import net.minecraft.client.input.MouseButtonInfo;
 final class NativeInput {
 	private NativeInput() {}
 
-	static KeyEvent key(int key, int scancode, int modifiers) {
+	static KeyEvent key(int key, int scancode, int modifiers, boolean repeat) {
 		int physical = physicalKey(key);
 		int shortcut = key >= 'A' && key <= 'Z' ? Character.toLowerCase(key)
 				: key >= 32 && key <= 96 ? key : (1 << 30) | physical;
-		return new KeyEvent(physical, shortcut, modifiers(modifiers));
+		return BridgeApi.key(physical, shortcut, modifiers(modifiers), repeat);
 	}
 
 	static MouseButtonInfo button(int button, int modifiers) {

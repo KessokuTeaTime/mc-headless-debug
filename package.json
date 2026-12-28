@@ -1,6 +1,6 @@
 {
   "name": "mc-headless-debug",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.15.1",
@@ -8,11 +8,16 @@
     "node": ">=24"
   },
   "scripts": {
+    "adapter:watch": "node .github/scripts/adapter-watch.mjs",
+    "adapter:diagnose": "node .github/scripts/adapter-diagnose.mjs",
+    "adapter:port": "node .github/scripts/adapter-port.mjs",
+    "adapter:promote": "node .github/scripts/adapter-promote.mjs",
+    "adapter:test": "node --test .github/scripts/adapter-port.test.mjs",
     "release:version": "node .github/scripts/release.mjs bump",
     "release:stage": "node .github/scripts/release.mjs stage",
     "release:npm": "node .github/scripts/npm-release.mjs",
     "build": "pnpm --recursive build",
-    "build:bridges": "pnpm --filter @mc-headless-debug/adapter-minecraft-java-1.21.1 --filter @mc-headless-debug/adapter-minecraft-java-26.1.2 --filter @mc-headless-debug/adapter-minecraft-java-26.2 --filter @mc-headless-debug/adapter-minecraft-java-26.3 run build:bridge",
+    "build:bridges": "pnpm --filter @mc-headless-debug/adapter-minecraft-java-1.21.1 --filter @mc-headless-debug/adapter-minecraft-java-26.1.2 --filter @mc-headless-debug/adapter-minecraft-java-26.2 --filter @mc-headless-debug/adapter-minecraft-java-26.3 --filter @mc-headless-debug/adapter-minecraft-java-26.4.1 run build:bridge",
     "check": "pnpm --recursive check",
     "test": "pnpm --recursive test",
     "package:bundle": "pnpm build && pnpm build:bridges && pnpm package:smoke",
@@ -28,6 +33,7 @@
     "@types/node": "24.10.13",
     "tsx": "4.23.1",
     "typescript": "7.0.2",
-    "vitest": "4.1.10"
+    "vitest": "4.1.10",
+    "@mc-headless-debug/adapter-minecraft-java-26.4.1": "workspace:*"
   }
 }

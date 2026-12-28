@@ -1,0 +1,37 @@
+{
+  "name": "@mc-headless-debug/adapter-minecraft-java-26.4.1",
+  "version": "0.5.0",
+  "type": "module",
+  "exports": {
+    "./fabric": {
+      "types": "./dist/fabric.d.ts",
+      "import": "./dist/fabric.js",
+      "default": "./dist/fabric.js"
+    },
+    "./neoforge": {
+      "types": "./dist/neoforge.d.ts",
+      "import": "./dist/neoforge.js",
+      "default": "./dist/neoforge.js"
+    }
+  },
+  "engines": { "node": ">=24" },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/.tsbuildinfo",
+    "bridge"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "build:bridge": "node scripts/build-bridge.mjs",
+    "check": "tsc -b --pretty false",
+    "test": "vitest run src",
+    "prepack": "pnpm build && pnpm build:bridge"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@mc-headless-debug/adapter-minecraft-java-runtime": "workspace:*"
+  }
+}
