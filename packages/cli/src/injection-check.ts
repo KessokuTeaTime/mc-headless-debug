@@ -4,7 +4,12 @@ import type { BehaviorInjection } from './behavior-source.js';
 export async function inspectTargets(sites: BehaviorInjection[], jar?: string, dependencies: string[] = [], mappings?: string, namespace?: string) {
   const lookup = jar && await bytecode([jar, ...dependencies], mappings, namespace);
   const checks = [];
-  const prior = [];
+  const prior: Array<{
+    id: number; className: string; method: string; descriptor: string | undefined;
+    handler: string | undefined; file: string; injector: string | undefined;
+    sliced: boolean; cancellable: boolean;
+    points: Array<{ at: string | undefined; target: string | undefined; ordinal: number }>;
+  }> = [];
   for (const site of sites) {
     const { className, method, selector, injector, annotation = '' } = site;
     const result = lookup ? await lookup(className, method) : null;
