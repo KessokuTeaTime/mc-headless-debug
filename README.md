@@ -9,8 +9,8 @@ Use `mchd` to reproduce a bug, inspect a running client or run a regression test
 You'll need Node.js 24+ with npm and Docker running Linux containers. Download the CLI archive and its `.sha256` file from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest), then run:
 
 ```sh
-shasum -a 256 -c mc-headless-debug-0.3.0.tgz.sha256
-npm install -g --offline --ignore-scripts ./mc-headless-debug-0.3.0.tgz
+shasum -a 256 -c mc-headless-debug-0.4.0.tgz.sha256
+npm install -g --offline --ignore-scripts ./mc-headless-debug-0.4.0.tgz
 mchd --version
 ```
 
@@ -72,6 +72,16 @@ Rebuild the mod and repeat the command. `--checkpoint inventory` restores the in
 ```sh
 mchd iterate stop --project .
 ```
+
+## Find the code behind a draw or failure
+
+```sh
+mchd explain path/to/diamond.json --source . ../render-library
+mchd explain path/to/crash-report.txt --source .
+mchd explain fabric/report.json neoforge/report.json --source .
+```
+
+`explain` reads saved evidence without launching the game. It links recorded callers and Mixin handlers to Java or Kotlin sources. For the same regression suite, it separates version differences from loader and configuration differences. [Reading the results](docs/reference.md#source-and-compatibility-diagnosis)
 
 ## Agent installation
 

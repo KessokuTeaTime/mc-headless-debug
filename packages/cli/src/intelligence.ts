@@ -379,7 +379,7 @@ function flattenClasses(value: unknown): string[] {
   return result.map((name) => name.replace(/::.*$/, ''));
 }
 
-function parseFrames(stack: string): Array<Omit<InspectionFrame, 'changed'>> {
+export function parseFrames(stack: string): Array<Omit<InspectionFrame, 'changed'>> {
   const frames: Array<Omit<InspectionFrame, 'changed'>> = [];
   const pattern =
     /(?:^|\n)\s*at\s+(?:[\w.$-]+\/\/|TRANSFORMER\/[^/]+\/|[\w$-]+(?:\.[\w$-]+)+(?:@[^/\s]+)?\/)?([\w.$/]+)\.([\w$<>]+)\((?:Unknown Source|Native Method|([^():]+)(?::(\d+))?)\)/g;

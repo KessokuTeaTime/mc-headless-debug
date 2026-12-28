@@ -5,6 +5,7 @@ import { checkHud, hudSchema } from './hud.js';
 import { animation, animationSchema } from './animation.js';
 import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { scenarioTargetSchema as target, type ProjectConfig } from '@mc-headless-debug/protocol';
 import { parse, stringify } from 'yaml';
 import { z } from 'zod';
@@ -226,10 +227,25 @@ async function executeRegression(input: z.input<typeof regressionSchema>, lab?: 
         };
         row.steps.push(entry);
         if ('scenario' in step) {
-          entry.artifacts = await runScenarioFile(join(directory, step.scenario), selected, (line) => {
-            row.connectedDuringRun = true;
-            entry.progress.push(line);
-          }, row.traces ??= []);
+          const traces = row.traces ??= [];
+          const first = traces.length;
+          try {
+            entry.artifacts = await runScenarioFile(join(directory, step.scenario), selected, (line) => {
+              row.connectedDuringRun = true;
+              entry.progress.push(line);
+            }, traces);
+          } finally {
+            // Snapshot before a later scenario reuses the same saveAs, including on assertion failure.
+            for (let i = first; i < traces.length; i++) {
+              const url = traces[i]!.evidence;
+              if (!url) continue;
+              try {
+                await copyFile(fileURLToPath(url), join(row.directory, `trace-${i + 1}.json`));
+              } catch (error) {
+                row.errors.push(`Trace evidence: ${message(error)}`);
+              }
+            }
+          }
         } else if ('animation' in step) {
           const curve = step.animation.curve;
           const result = await animation(

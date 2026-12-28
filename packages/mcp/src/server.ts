@@ -10,6 +10,8 @@ import {
   startClient, stopClient, stopSession, observe, actionSchema, act, waitForGame, runScenarioFile, compareContainers,
   control, controlSchema, readTimeline, snapshot, forkSnapshot, investigate, investigationSchema, recording, debugJvm, debugSchema,
   regress, regressionSchema, network, networkSchema, consistency, consistencySchema,
+  explain, explainSchema,
+  conflict, verifyConflict,
   lab, labSchema, behavior, behaviorSchema, cause, causeSchema,
   inquire, inquirySchema,
   initializeProject, initSchema, smoke, probe, probeSchema, onboard, onboardSchema,
@@ -97,6 +99,11 @@ server.registerTool('minecraft_lab', {
   const result = await lab(options);
   return { isError: 'passed' in result && !result.passed, content: [{type:'text', text:JSON.stringify(result)}] };
 });
+
+server.registerTool('minecraft_explain', {
+  description: 'Read saved regression reports, gui.trace captures, diagnosis JSON or JVM stacks. Map callers and injected handlers to source directories and contrast versions or loaders for the same suite. Never starts Minecraft.',
+  inputSchema: explainSchema.shape
+}, async options => ({ content: [{ type: 'text', text: JSON.stringify(await explain(options)) }] }));
 
 server.registerTool('minecraft_assist', {
   description: 'Inspect source and mod metadata, plan or verify a feature (hud checks F1 fade and restoration), diff report files or refresh a trusted mod. Build and restart only on explicit request.',
@@ -392,6 +399,31 @@ server.registerTool('minecraft_cause', {
 }, async ({config,request})=>{
   const result=await cause(config,request);
   return {isError:'passed' in result && !result.passed, content:[{type:'text',text:JSON.stringify(result)}]};
+});
+
+server.registerTool('minecraft_conflict', {
+  description: 'Launch fresh clients to reduce a reproducible failure. Supply all trusted JARs including dependencies. Budget includes baseline and confirmation. May take several minutes.',
+  inputSchema: {
+    config: z.string().min(1).default('mchd.config.yaml'), mods: z.array(z.string().min(1)).min(2),
+    scenario: z.string().min(1), budget: z.int().min(2).default(12), offline: z.boolean().optional(),
+    source: z.array(z.string().min(1)).optional(), jar: z.string().min(1).optional(),
+  }
+}, async options => {
+  const { config, mods, scenario, budget, offline = false, source = [], jar } = options;
+  const result = await conflict({ config, mods, scenario, budget, offline, source, ...(jar ? { jar } : {}) });
+  return { isError: result.outcome !== 'verified', content: [{ type: 'text', text: JSON.stringify(result) }] };
+});
+
+server.registerTool('minecraft_verify_conflict', {
+  description: 'Replay a trusted local conflict directory with original and replacement builds. Runs fresh clients for reduced and full sets and optional guard scenarios.',
+  inputSchema: {
+    conflict: z.string().min(1), replace: z.string().min(1),
+    guards: z.array(z.string().min(1)).optional(), offline: z.boolean().optional(),
+  }
+}, async options => {
+  const { conflict: directory, replace, guards = [], offline = false } = options;
+  const result = await verifyConflict({ conflict: directory, replace, guards, offline });
+  return { isError: result.outcome !== 'verified', content: [{ type: 'text', text: JSON.stringify(result) }] };
 });
 
 server.registerTool('minecraft_investigate', {

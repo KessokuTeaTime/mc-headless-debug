@@ -7,6 +7,7 @@ export {
 export { readProjectConfig, readScenario } from './config.js';
 export { runDoctor } from './doctor.js';
 export { diagnose } from './diagnosis.js';
+export { explain, explainSchema } from './explain.js';
 export { prefetch, warmup } from './warmup.js';
 export { burstSchema, captureBurst, captureTimed, scheduleSchema } from './burst.js';
 export { audio, audioSchema } from './audio.js';
@@ -33,6 +34,8 @@ export { consistency, consistencySchema } from './consistency.js';
 export { readTimeline } from './timeline.js';
 export { snapshot, forkSnapshot } from './snapshot.js';
 export { investigate, investigationSchema } from './investigate.js';
+export { conflict } from './conflict-run.js';
+export { verifyConflict } from './verify-conflict.js';
 export { cause, causeSchema } from './cause.js';
 export { inquire, inquirySchema } from './inquiry.js';
 export {service,serviceSchema} from './service.js';

@@ -18,6 +18,7 @@
 - [Shared investigation service](#shared-investigation-service)
 - [Automated investigation](#automated-investigation)
 - [Field writes and fix verification](#field-writes-and-fix-verification)
+- [Source and compatibility diagnosis](#source-and-compatibility-diagnosis)
 - [Assisted mod debugging](#assisted-mod-debugging)
 - [Inspect a live crosshair HUD](#inspect-a-live-crosshair-hud)
 - [HUD behavior experiments](#hud-behavior-experiments)
@@ -468,6 +469,42 @@ Use the same sequential scenario format and final state probe as `investigate`. 
 Results are under `artifacts/causes/run-*`. `plan.json` lists selected probes and artifact hashes. Each branch's `events.json` associates input windows with JVM events, state boundaries and subsequent screenshots. Compare the writer location with the stack: `direct-handler` identifies a unique matching handler in the supplied sources, not proof it caused the bug. `possible-method-overlap` is only a lead. Events between input windows remain unattributed. A screenshot is a later observation, not necessarily the frame of the write. Keep artifacts private; they include inputs and world data.
 
 Only `verified` exits successfully for `verify`: the original failed, the replacement passed, and the evidence and supplied guards were sufficient. `regressed` flags collateral state changes or newly failed guards. `still-failing` and `not-reproduced` distinguish a failed fix from a passing original. Missing guards, lost writes, unbound probes or changed timed pixels require review; incompatible starting conditions, failed baseline guards and infrastructure failures are inconclusive. Verdicts cover the tested inputs and observed state only. MCP: `minecraft_cause` with `config` and `request: {action: plan|trace|verify, file, ...}`; `minecraft_debug` supports `watch`, `trace: true` and `drain`.
+
+## Source and compatibility diagnosis
+
+Use `mchd explain trace.json --compact --source .` (MCP `compact: true`) to skip unchecked injection listings and unchanged contrasts. Site `line` comes from recorded evidence. Location `stack-line` projects that line onto today's file; `declaration` and `injection` are current source matches. `sourceEvidence.buildMatch: unverified` means no build-to-source attestation exists, even if line numbers agree.
+
+MCP `minecraft_conflict` takes `config`, `mods`, `scenario`, optional `budget`, `source`, `jar`, `offline`. Use its `directory` as `minecraft_verify_conflict`'s `conflict` parameter with `replace: "beta.jar=build/beta-fixed.jar"`, optional `guards` and `offline`. Both launch real clients. Set a long client timeout; non-verified outcomes return the report with `isError: true`.
+
+`mchd investigate verify --conflict artifacts/conflict-abc --replace beta.jar=build/beta-fixed.jar --offline` replays the original full and reduced sets, then substitutes a different build with the same loader mod IDs in both. Add `--guards extra.yaml` to run extra scenarios on fresh full clients. Use only trusted local conflict folders: they contain executable configurations and mods. Inspect `verification.json` in the new verification directory. Verification covers the recorded failure and supplied assertions only.
+
+`mchd investigate conflict --mods a.jar b.jar helper.jar --scenario test.yaml --offline --budget 12` replaces the configured mod list. Supply all required dependencies and a standalone scenario including world setup. Each trial launches a fresh client. The reducer drops one JAR at a time, restoring required providers, and reserves one launch to confirm the same fatal injection message or assertion. `verified` describes a locally irreducible nonempty set under these rules, not a global minimum or proof of causation. `partial` means budget exhaustion or an unrelated control failure. Replay with `mchd regress <suite> -c <config> --offline` on the same machine. Add `--source` and `--jar` for static injection checks in `diagnosis.json`.
+
+With `--jar`, add `--dependencies loader.jar mod.jar` and optional Tiny v2 `--mappings names.tiny --namespace intermediary`. `inherited` locates a declaration upstream, not an injectable body on the target. `points[].hits` counts exact INVOKE/FIELD references; `available` checks zero-based ordinal. Slice and opcode filters are not evaluated. Use runtime-transformed classes for loader patches. Name mapping is best-effort for overloaded obfuscated names.
+
+Add `--jar /path/to/client.jar` (MCP `jar`) with a matching mapping namespace and JDK `javap`. `injectionChecks` compares declared JVM descriptors, suggests breakpoint locations on matches and lists pairwise risks on the later entry. Points include slice boundaries; sliced methods need manual review. These are source heuristics, not proof of bytecode instruction matches or runtime conflicts.
+
+`injectionOverlaps` groups different source files targeting the same class and method name. Literal Mixin priorities are shown when available. Overloads, mutually exclusive source sets and different injection points can overlap without conflict. `migrationHints` pairs changed callers of matching GUI draws across versions on the same loader, in report order. These are observed call paths, not verified signature replacements.
+
+Start with `failures`: a passing control with the same runtime and JAR hashes takes priority over a loader split. `inconsistent-repeat` means the recorded inputs also passed, not that every input was identical. `same-runtime-split` asks you to check artifacts first. A different caller for a unique, otherwise identical draw appears in `callerChanges` separately from `changes`. Historical reports without fingerprints are readable one case at a time, not comparable.
+
+Run `mchd regress suite.yaml --offline` for a cached, network-isolated matrix of disposable clients. Analyze up to 32 cases at once. Keep the source checkouts at the same revisions as the binaries under test.
+
+```sh
+mchd explain case-default/alice.diagnosis.json --source .
+mchd explain latest.log --source .
+mchd explain ore.json --mod aperture_hud --source ../Knowledges ../Equator
+mchd explain artifacts/regression/run-abc/report.json --source .
+mchd explain fabric/report.json neoforge/report.json --source .
+```
+
+Pass files before `--source`. MCP: `minecraft_explain` with `files` (array), optional `source` (Gradle roots) and `mod` (GUI renderer or injector ID). No game, config or build is required. `diagnostics` holds standalone inputs. For a JVM stack (`.log`, `.txt`) or a diagnosis, `firstLocalSite` is the first frame with a matching local source. Follow its zero-based ID into `sites`; `locations` contains candidates, not proof the source matches the installed bytecode. A recorded line, an inferred method declaration and a Mixin annotation have different `kind` values. Unmapped names, overloads, generated lambdas and multiple worktrees can yield zero or multiple candidates. Use `assist inspect --stack` with a configured project for namespace translation.
+
+`regress` saves numbered trace JSON beside each case for steps using `gui.trace` and `saveAs`. Keep the report and case folders together. The reader does not follow absolute evidence URLs or config paths in a report. Old reports without these files retain text summaries but cannot support a reliable draw comparison. `--mod` only filters draws, not suite pass/fail or stack evidence.
+
+For one matrix or several reports, `cases` records outcomes, errors, mod hashes and traces. Reports must share the same scenario fingerprint and target and must not be baseline updates. Each `comparisons` entry references case IDs, with a passing control first on a split. `axis` identifies the changed runtime dimension: `version`, `loader`, `same-runtime`, `mixed`, `environment` or `unknown`. `outcomeSplits` counts opposite outcomes by dimension, not independent experiments. Check `changedJars` and environment before attributing a failure to a loader; null means missing artifact hashes. `assist diff` remains the stricter same-runtime comparison.
+
+Trace comparisons match captures by order and name. They count duplicate submissions, ignore order within a frame, and compare item counts, text color/shadow and GUI bounds at equal logical resolutions. Coordinates are not compared across different sizes. Follow `site` from a changed entry to the renderer and injector. Unpaired, truncated or summary-only captures are flagged rather than reported as missing draws. Use paired screenshots to check actual visibility.
 
 ## Assisted mod debugging
 

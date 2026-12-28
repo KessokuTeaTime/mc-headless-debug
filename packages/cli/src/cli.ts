@@ -5,6 +5,7 @@ import { execa } from 'execa';
 import { loadAdapter, silentAudioEnvironment } from '@mc-headless-debug/engine';
 import { readFile, stat } from 'node:fs/promises';
 import { diagnose } from './diagnosis.js';
+import { explain } from './explain.js';
 import { prefetch, warmup } from './warmup.js';
 import { checkUpstreams, transferCache } from './distribution.js';
 import { captureBurst } from './burst.js';
@@ -34,6 +35,8 @@ import { behavior } from './behavior.js';
 import { network } from './network.js';
 import { forkSnapshot, snapshot } from './snapshot.js';
 import { investigate } from './investigate.js';
+import { conflict } from './conflict-run.js';
+import { verifyConflict } from './verify-conflict.js';
 import { registerCause } from './cause.js';
 import { inquire } from './inquiry.js';
 import {serve,service} from './service.js';
@@ -150,7 +153,20 @@ program.command('assist <action>').description('Inspect a mod, plan or verify a 
     if ('passed' in result && result.passed === false) process.exitCode = 1;
   });
 
+program.command('explain <files...>').description('Locate draw and stack origins, or contrast compatible regression cases without launching Minecraft')
+  .option('--source <directories...>', 'Gradle source roots for Java and Kotlin locations')
+  .option('--mod <id>', 'filter GUI evidence by renderer or injecting mod')
+  .option('--compact', 'omit unchecked injections and unchanged comparisons')
+  .option('--jar <path>', 'check declared target methods against a matching-namespace game JAR using javap')
+  .option('--dependencies <paths...>', 'additional loader and mod JARs')
+  .option('--mappings <file>', 'Tiny v2 runtime-to-named mappings')
+  .option('--namespace <name>', 'runtime namespace (default intermediary)')
+  .action(async (files, options) => {
+    console.log(JSON.stringify(await explain({ files, ...options }), null, 2));
+  });
+
 program.command('regress <file>').description('Run a regression suite and write JSON and JUnit reports')
+  .option('--offline', 'run a fresh, network-isolated client for each case')
   .option('-c, --config <file>', 'project configuration')
   .option('--session <name>', 'reuse an existing session instead of starting a disposable client')
   .option('--target <name>', 'default client', 'alice')
@@ -399,6 +415,27 @@ snapshots.command('fork <name> <branch>').description('Launch a new isolated ses
   .action(async (name,branch,options)=>console.log(JSON.stringify(await forkSnapshot(options,name,branch),null,2)));
 
 const investigation = program.command('investigate').description('Reconstruct a failed assertion in isolated branches');
+investigation.command('verify').description('Replay the original conflict and check a replacement in reduced and full sets')
+  .requiredOption('--conflict <directory>', 'trusted local conflict workspace')
+  .requiredOption('--replace <pair>', 'original.jar=path/to/replacement.jar')
+  .option('--guards <files...>', 'additional standalone scenarios on the repaired full set')
+  .option('--offline')
+  .action(async options => {
+    const result = await verifyConflict(options);
+    console.log(JSON.stringify(result, null, 2));
+    if (result.outcome !== 'verified') process.exitCode = 1;
+  });
+investigation.command('conflict').description('Reduce a reproducible injection or assertion failure using fresh clients')
+  .option('-c, --config <file>', 'base runtime configuration', 'mchd.config.yaml')
+  .requiredOption('--mods <files...>', 'complete set of candidate JARs')
+  .requiredOption('--scenario <file>', 'standalone world setup and assertions')
+  .option('--offline').option('--source <roots...>').option('--jar <file>')
+  .option('--budget <count>', 'total launch limit including verification', Number, 12)
+  .action(async options => {
+    const result = await conflict(options);
+    console.log(JSON.stringify(result, null, 2));
+    if (result.outcome !== 'verified') process.exitCode = 1;
+  });
 for (const action of ['run','recover','locate'] as const) {
   const cmd = investigation.command(`${action} <file>`);
   if(action!=='locate')cmd.option('-c, --config <file>', 'project configuration', 'mchd.config.yaml');

@@ -11,6 +11,9 @@ export interface BehaviorEvidence {
 }
 
 export interface BehaviorInjection {
+  selector?: string;
+  annotation?: string;
+  injector?: string;
   handler?: string;
   className: string;
   method: string;
@@ -191,14 +194,17 @@ function parseInjections(source: SourceFile): BehaviorInjection[] {
       .match(
         /^\s*(?:(?:public|private|protected|internal|static|final|suspend|abstract|open)\s+)*(?:fun|[\w.$<>[\]?,]+)\s+([A-Za-z_$][\w$]*)\s*\(/,
       )?.[1];
-    for (const method of annotationMethods(body)) {
-      rows.push({
+    for (const selector of annotationMethods(body)) {
+      const method = selector.split('(')[0]!;
+      const row: BehaviorInjection = {
         className: source.mixinTarget,
         method,
         source: source.path,
         line: lineAt(source.code, match.index),
         ...(handler ? { handler } : {}),
-      });
+      };
+      Object.defineProperties(row, { selector: { value: selector }, annotation: { value: body }, injector: { value: match[1] } });
+      rows.push(row);
     }
     INJECTOR.lastIndex = end + 1;
   }
@@ -225,8 +231,8 @@ function annotationMethods(body: string): string[] {
     value = body.slice(start).split(',')[0]!;
   }
   return [...value.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
-    .map((match) => match[1]!.split('(')[0]!)
-    .filter((method) => /^[\w$]+$/.test(method));
+    .map(match => match[1]!)
+    .filter(selector => /^[\w$]+$/.test(selector.split('(')[0]!));
 }
 
 function isFadeAnimation(source: SourceFile): boolean {
