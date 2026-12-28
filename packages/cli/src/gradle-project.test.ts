@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectGradle } from './gradle-project.js';
@@ -214,7 +214,7 @@ describe('external mod probes', () => {
     expect(config.projectRoot).toBe(await realpath(a.workspace));
     expect(config.runtime).toMatchObject({ backend: 'docker', options: {
       build: false, audioCapture: true, mods: ['mods/demo.jar', 'mods/helper.jar'],
-      cacheDirectory: join(await realpath(output), 'cache'),
+      cacheDirectory: join(await realpath(homedir()), '.mchd', 'probes', 'cache'),
     } });
     const copied = await readScenario(join(a.workspace, 'scenarios/probe.yaml'));
     expect(copied.steps).toMatchObject([{ call: 'player.get' }]);

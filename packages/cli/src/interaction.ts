@@ -79,7 +79,8 @@ export async function waitForGame(options: TargetOptions, condition: string, tim
         break;
       }
       if (!['preparing', 'launching'].includes(record.status) || Date.now() >= deadline) {
-        throw new Error(`Instance not ready (${record.status}); see ${record.log}`);
+        const reason = record.error?.message ? `: ${record.error.message}` : '';
+        throw new Error(`Instance not ready (${record.status})${reason}; see ${record.log}`);
       }
       await delay(300);
     }

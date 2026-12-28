@@ -2,7 +2,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
@@ -10,7 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 
 // The Skill and the distribution are versioned together. Never install a floating latest.
-const pinned = '0.2.1';
+const pinned = '0.3.0';
 const home = resolve(process.env.MCHD_AGENT_HOME || join(homedir(), '.mchd', 'tools'));
 const windows = process.platform === 'win32';
 const packageName = 'mc-headless-debug';
@@ -54,14 +55,23 @@ function privateTool(root) {
   return { command: process.execPath, args: [join(root, 'node_modules', packageName, 'bin', 'mchd.js')] };
 }
 
-async function download(url) {
+class Interrupted extends Error {}
+
+async function download(url, offset = 0) {
   let response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    const headers = { 'Accept-Encoding': 'identity' };
+    if (offset) headers.Range = `bytes=${offset}-`;
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(120_000) });
   } catch (error) {
-    throw new Error(`Could not reach ${new URL(url).host} (${error.cause?.code ?? error.name}). Use the portable Skill with --offline or a local --archive.`, { cause: error });
+    throw new Interrupted(`Could not reach ${new URL(url).host} (${error.cause?.code ?? error.name}). Use the portable Skill with --offline or a local --archive.`, { cause: error });
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}. Use a trusted offline Skill or --archive.`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (offset && response.status === 416) return null;
+    const Failure = [408, 502, 503, 504, 500].includes(response.status) ? Interrupted : Error;
+    throw new Failure(`HTTP ${response.status} fetching from ${new URL(url).host}. Use a trusted offline Skill or --archive.`);
+  }
   if (response.url.startsWith('http:') && !url.startsWith('http:')) throw new Error('Refusing an insecure redirect');
   return response;
 }
@@ -111,10 +121,29 @@ async function sourceFor(options, version, filename, current) {
   return { source, remote, sha256: checksum.toLowerCase() };
 }
 
-async function stageArchive(input, destination) {
+async function transfer(input, destination, offset) {
+  const response = input.remote ? await download(input.source, offset) : undefined;
+  if (response === null) {
+    await rm(destination, { force: true });
+    throw new Interrupted('Server rejected the saved offset');
+  }
+  let total;
+  if (response?.status === 206) {
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
+    if (!range || Number(range[1]) !== offset || Number(range[2]) < offset || Number(range[2]) + 1 !== Number(range[3])) {
+      await response.body?.cancel();
+      throw new Error('Invalid installer Content-Range');
+    }
+    total = Number(range[3]);
+  } else if (response) {
+    // Mirrors without byte ranges return the entire archive.
+    if (response.status !== 200) throw new Error(`Unexpected installer status ${response.status}`);
+    offset = 0;
+  }
   const hash = createHash('sha256');
-  let bytes = 0;
-  const stream = input.remote ? (await download(input.source)).body : createReadStream(input.source);
+  if (offset) for await (const chunk of createReadStream(destination)) hash.update(chunk);
+  let bytes = offset;
+  const stream = response ? response.body : createReadStream(input.source);
   await pipeline(stream, new Transform({
     transform(chunk, _, done) {
       bytes += chunk.length;
@@ -122,8 +151,38 @@ async function stageArchive(input, destination) {
       hash.update(chunk);
       done(null, chunk);
     },
-  }), createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
+  }), createWriteStream(destination, { flags: offset ? 'a' : 'w', mode: 0o600 })).catch(error => {
+    if (response && (error.name === 'TimeoutError' || error.name === 'AbortError' || error.code === 'ECONNRESET' || error.cause?.code?.startsWith?.('UND_ERR_'))) {
+      throw new Interrupted('Installer transfer interrupted. Run again to resume or use the portable Skill.', { cause: error });
+    }
+    throw error;
+  });
+  if (total !== undefined && bytes !== total) throw new Error('Installer length does not match Content-Range');
   if (hash.digest('hex') !== input.sha256) throw new Error('Installer SHA-256 mismatch; nothing was activated');
+}
+
+async function stageArchive(input, destination) {
+  if (!input.remote) return transfer(input, destination, 0);
+  // Claim a partial file atomically. Concurrent installers never append to the same inode.
+  const partial = join(home, `${input.sha256}.part`);
+  try { await rename(partial, destination); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  for (let attempt = 0; ; attempt++) {
+    const file = await lstat(destination).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (file && (!file.isFile() || file.nlink !== 1 || file.size > maxBytes)) throw new Error('Invalid partial installer');
+    try {
+      return await transfer(input, destination, file?.size ?? 0);
+    } catch (error) {
+      if (!(error instanceof Interrupted)) throw error;
+      if (attempt === 2) {
+        if (existsSync(destination)) await rename(destination, partial);
+        throw error;
+      }
+      await delay(300 * (2 ** attempt));
+    }
+  }
 }
 
 async function ensure(options) {

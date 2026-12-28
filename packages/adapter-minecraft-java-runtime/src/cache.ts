@@ -71,16 +71,20 @@ export async function stageJar(cache: string, url: string, destination: string, 
   await copyFile(source, destination, constants.COPYFILE_FICLONE);
 }
 
+export function templateKey(identity: readonly unknown[]) {
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24);
+}
+
 export async function stageInstallation(
   cache: string,
   identity: readonly unknown[],
-  stateDirectory: string,
+  stateDirectory: string | undefined,
   signal: AbortSignal,
   install: (root: string) => Promise<void>
 ): Promise<string> {
-  const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24);
-  const destination = join(stateDirectory, `minecraft-${key}`);
-  if (await present(destination)) return destination;
+  const key = templateKey(identity);
+  const destination = stateDirectory && join(stateDirectory, `minecraft-${key}`);
+  if (destination && await present(destination)) return destination;
   const root = join(cache, key);
   const source = join(root, 'minecraft');
   const marker = join(root, '.installed');
@@ -89,6 +93,7 @@ export async function stageInstallation(
     signal.throwIfAborted();
     await writeFile(marker, '');
   });
+  if (!destination) return source;
   // Only the installer sees the shared cache. A running client can modify its
   // own libraries without altering another session or poisoning the template.
   const staging = `${destination}.partial`;

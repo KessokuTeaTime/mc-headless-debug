@@ -56,7 +56,7 @@ it('imports verified Loom assets and modules, ignores corrupt objects, and leave
         ],
       }),
     );
-    await seedMinecraft(mc, '26.3', new AbortController().signal, caches);
+    await seedMinecraft(mc, '26.3', new AbortController().signal, caches, []);
     expect(await readFile(join(mc, object(good)), 'utf8')).toBe('good');
     expect(await readFile(join(mc, 'libraries', native), 'utf8')).toBe('linux');
     await expect(readFile(join(mc, 'libraries', corrupt))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -66,6 +66,30 @@ it('imports verified Loom assets and modules, ignores corrupt objects, and leave
     await expect(readFile(join(mc, object(bad)))).rejects.toMatchObject({ code: 'ENOENT' });
     await writeFile(join(mc, 'versions/26.3/26.3.jar'), 'new');
     expect(await readFile(join(loom, '26.3/minecraft-client.jar'), 'utf8')).toBe('game');
+    const official = join(root, 'official'), prism = join(root, 'PrismLauncher');
+    await put(join(official, 'assets/indexes/34.json'), index);
+    await put(join(official, 'versions/26.3/26.3.jar'), 'junk');
+    await put(join(prism, 'libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar'), 'game');
+    await put(join(prism, object(good)), 'good');
+    await put(join(official, 'libraries/io/test/lib/1/lib.jar'), 'lib');
+    const next = join(root, 'other', 'instance', 'minecraft');
+    await put(join(next, 'versions/26.3/26.3.json'), await readFile(join(mc, 'versions/26.3/26.3.json'), 'utf8'));
+    expect(await seedMinecraft(next, '26.3', new AbortController().signal, join(root, 'empty'), [official, prism]))
+      .toEqual({ index: true, client: true, assets: 1, libraries: 1 });
+    expect(await readFile(join(next, 'versions/26.3/26.3.jar'), 'utf8')).toBe('game');
+    for (const [name, client] of [['HMCL', '.minecraft/versions/中文整合包/中文整合包.jar'],
+      ['PCL2', '.minecraft/versions/Custom/Custom.jar'], ['MultiMC', 'libraries/com/mojang/minecraft/26.3/minecraft-26.3.jar'],
+      ['PolyMC', 'libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar']] as const) {
+      const launcher = join(root, name), target = join(root, name + '-state', 'instance/minecraft');
+      const shared = client.startsWith('.') ? join(launcher, '.minecraft') : launcher;
+      await put(join(launcher, client), 'game');
+      await put(join(shared, 'assets/indexes/34.json'), index);
+      await put(join(shared, object(good)), 'good');
+      await put(join(shared, 'libraries/io/test/lib/1/lib.jar'), 'lib');
+      await put(join(target, 'versions/26.3/26.3.json'), await readFile(join(mc, 'versions/26.3/26.3.json'), 'utf8'));
+      expect(await seedMinecraft(target, '26.3', new AbortController().signal, join(root, 'empty'), [launcher]))
+        .toEqual({ index: true, client: true, libraries: 1, assets: 1 });
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

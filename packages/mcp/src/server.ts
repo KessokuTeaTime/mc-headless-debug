@@ -17,7 +17,7 @@ import {
   audio, audioSchema,
   service, serviceSchema, iterationSchema,
   animation, animationRequestSchema, clock, clockSchema,
-  runDoctor, diagnose, warmup, pruneSession, burstSchema, captureBurst, assist, assistSchema
+  runDoctor, diagnose, prefetch, warmup, pruneSession, burstSchema, captureBurst, assist, assistSchema
 } from '@mc-headless-debug/cli';
 const targetSchema = {
   config: z.string().default('mchd.config.yaml'),
@@ -132,8 +132,8 @@ server.registerTool('minecraft_burst', {
 
 server.registerTool('minecraft_environment', {
   description: 'Check configuration and prerequisites, warm dependencies by launching a disposable game, diagnose a session target, or preview/prune stopped private installations.',
-  inputSchema: { ...targetSchema, action: z.enum(['doctor', 'warmup', 'diagnose', 'prune']),
-    apply: z.boolean().default(false), timeoutMs: z.int().positive().default(900000) }
+  inputSchema: { ...targetSchema, action: z.enum(['doctor', 'prefetch', 'warmup', 'diagnose', 'prune']), adapter: z.string().min(1).optional(),
+    check: z.boolean().optional(), apply: z.boolean().default(false), timeoutMs: z.int().positive().default(900000) }
 }, async ({ action, apply, timeoutMs, ...options }) => {
   let result: unknown;
   let isError = false;
@@ -141,6 +141,8 @@ server.registerTool('minecraft_environment', {
     const checks = await runDoctor(options.config);
     isError = checks.some(check => check.status === 'error');
     result = checks;
+  } else if (action === 'prefetch') {
+    result = await prefetch(options.config, options.adapter, options.check);
   } else if (action === 'warmup') {
     const launch = await warmup(options.config, timeoutMs);
     isError = !launch.ready;

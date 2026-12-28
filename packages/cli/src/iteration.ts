@@ -37,6 +37,7 @@ export const iterationSchema = z.strictObject({
       scopes.every(scope => /^(?:player|inventory|region(?::-?\d{1,8}){3}(?::(?:[1-9]|1[0-6])){3})$/.test(scope));
   }, 'Expected distinct player, inventory or region:x:y:z:width:height:depth scopes (dimensions 1–16)').optional(),
   debug: z.boolean().optional(),
+  offline: z.boolean().optional(),
   build: z.boolean().optional(),
   restart: z.boolean().optional(),
   idleSeconds: z.int().min(1).max(3600).optional(),
@@ -75,7 +76,6 @@ async function projectFor(request: IterationRequest, directory: string) {
   requireDependencies(detected);
   if (!detected?.mods.length) throw new Error('Build a runtime JAR before using --project');
   config.runtime.options.mods = detected.mods.map(file => resolve(request.project!, file));
-  config.runtime.options.cacheDirectory = resolve(process.env.MCHD_CACHE_DIR || join(directory, '..', 'cache'));
   const file = join(directory, 'mchd.config.yaml');
   await writeJson(file, config);
   return { config: file, project: await readProjectConfig(file) };
@@ -242,6 +242,8 @@ export class IterationSlot {
       throw new Error('Iteration needs explicit runtime.options.mods or bridgeOnly');
     }
     args.build = false;
+    if (request.offline) args.offline = true;
+    if (args.offline && request.build) throw new Error('Build mods before offline iteration');
     args.containerMemoryMiB = this.memoryMiB;
     if (request.debug !== undefined) args.debug = request.debug;
     const adapter = await loadConfiguredAdapter(project);

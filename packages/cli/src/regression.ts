@@ -43,6 +43,7 @@ export const suiteSchema = z.strictObject({
     .min(1),
 });
 export const regressionSchema = z.strictObject({
+  offline: z.boolean().optional(),
   file: path,
   config: path.optional(),
   session: target.optional(),
@@ -122,6 +123,7 @@ export function runLabRegression(directory: string, config: string, file: string
 
 async function executeRegression(input: z.input<typeof regressionSchema>, lab?: string) {
   const options = regressionSchema.parse(input);
+  if (options.offline && (options.session || lab)) throw new Error('Offline tests require a fresh private session');
   const base = dirname(resolve(options.file));
   const suite = suiteSchema.parse(parse(await readFile(options.file, 'utf8')));
   if (suite.matrix && options.session) throw new Error('Use a matrix or an existing session, not both');
@@ -190,6 +192,7 @@ async function executeRegression(input: z.input<typeof regressionSchema>, lab?: 
     try {
       if (invalid.size) throw new Error([...invalid].map(([file, error]) => `${file}: ${error}`).join('\n'));
       project = await readProjectConfig(config);
+      if (options.offline) project.runtime.options.offline = true;
       row.adapter = project.runtime.adapter;
       row.environment = runtimeIdentity(project.runtime);
       if (!options.session) {

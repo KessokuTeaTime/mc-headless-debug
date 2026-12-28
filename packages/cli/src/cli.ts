@@ -5,7 +5,8 @@ import { execa } from 'execa';
 import { loadAdapter, silentAudioEnvironment } from '@mc-headless-debug/engine';
 import { readFile, stat } from 'node:fs/promises';
 import { diagnose } from './diagnosis.js';
-import { warmup } from './warmup.js';
+import { prefetch, warmup } from './warmup.js';
+import { checkUpstreams, transferCache } from './distribution.js';
 import { captureBurst } from './burst.js';
 import {
   adapterIdSchema,
@@ -93,6 +94,7 @@ for (const action of ['warm', 'run', 'stop', 'status'] as const) {
     .option('--setup <file>', 'in-world scenario to prepare the clean save before testing')
     .option('--build', 'run the trusted configured build before comparing JARs')
     .option('--debug', 'enable JDI HotSwap on this client')
+    .option('--offline', 'require a cached Docker runtime with no external network')
     .option('--restart', 'discard the entire JVM and create a new baseline')
     .option('--idle-seconds <seconds>', 'idle lifetime (default 300)', Number)
     .option('--memory-mib <MiB>', 'Docker memory cap and service reservation (default 4096)', Number);
@@ -206,11 +208,30 @@ program.command('doctor')
     }
   });
 
+program.command('cache <action> <directory>').description('Export completed game templates or import into an unused cache directory')
+  .option('--sha256 <digest>', 'trusted directory digest required for import')
+  .action(async (action, directory, options) => {
+    console.log(JSON.stringify(await transferCache(action, directory, options.sha256), null, 2));
+  });
+
+program.command('upstreams').description('Check HTTP reachability of game and loader sources')
+  .action(async () => { console.log(JSON.stringify(await checkUpstreams(), null, 2)); });
+
+program.command('prefetch').description('Prepare Minecraft and its loader without building mods or starting a client')
+  .option('-c, --config <file>', 'configured runtime (default mchd.config.yaml)')
+  .option('--adapter <id>', 'bundled Docker adapter without a project')
+  .option('--check', 'inspect cached resources without downloading or starting Docker')
+  .action(async options => {
+    if (options.adapter && options.config) throw new Error('Choose --adapter or --config');
+    console.log(JSON.stringify(await prefetch(options.config ?? 'mchd.config.yaml', options.adapter, options.check), null, 2));
+  });
+
 program.command('warmup').description('Prepare dependencies and verify a disposable game launch')
+  .option('--offline', 'launch using cached dependencies and Docker network isolation')
   .option('-c, --config <file>', 'configuration file', 'mchd.config.yaml')
   .option('--timeout-ms <ms>', 'startup deadline', Number, 900000)
   .action(async options => {
-    const result = await warmup(options.config, options.timeoutMs);
+    const result = await warmup(options.config, options.timeoutMs, options.offline);
     console.log(JSON.stringify(result,null,2));
     if (!result.ready) process.exitCode = 1;
   });
@@ -361,8 +382,9 @@ probing.option('--preview', 'show the plan without writing files, building or la
 
 program.command('smoke').description('Check prerequisites, run the initialized smoke suite and clean up')
   .option('-c, --config <file>', 'configuration file', 'mchd.config.yaml')
-  .action(async ({config})=>{
-    const result=await smoke(config);
+  .option('--offline', 'launch using cached dependencies and Docker network isolation')
+  .action(async ({config, offline})=>{
+    const result=await smoke(config, offline);
     console.log(JSON.stringify(result,null,2));
     if(!result.passed)process.exitCode=1;
   });

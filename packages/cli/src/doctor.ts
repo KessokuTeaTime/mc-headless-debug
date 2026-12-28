@@ -3,7 +3,7 @@ import { stat, statfs } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { ProjectConfig } from '@mc-headless-debug/protocol';
 import { promisify } from 'node:util';
-import type { AdapterCheck } from '@mc-headless-debug/engine';
+import { gameCacheDirectory, type AdapterCheck } from '@mc-headless-debug/engine';
 import { createAdapterContext, loadConfiguredAdapter } from './adapters.js';
 import { readProjectConfig } from './config.js';
 import { jarMetadata } from './intelligence.js';
@@ -119,8 +119,8 @@ export async function checkProject(config: ProjectConfig, external?: { output: s
     }
   }
   checks.push(await diskCheck(external?.output ?? projectRoot, 'Project disk'));
-  const cache = external?.cache ?? (typeof options.cacheDirectory === 'string' ? resolve(projectRoot, options.cacheDirectory) : process.env.MCHD_CACHE_DIR);
-  if (cache) checks.push(await diskCheck(resolve(cache), 'Cache disk'));
+  const cache = external?.cache ?? (typeof options.cacheDirectory === 'string' ? resolve(projectRoot, options.cacheDirectory) : gameCacheDirectory());
+  checks.push(await diskCheck(cache, 'Cache disk'));
   return checks;
 }
 

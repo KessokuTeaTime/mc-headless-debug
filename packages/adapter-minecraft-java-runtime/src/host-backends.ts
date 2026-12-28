@@ -5,10 +5,27 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { silentAudioEnvironment, type AdapterCheck, type ProcessCommand } from '@mc-headless-debug/engine';
 
+import { setTimeout as delay } from 'node:timers/promises';
+
+export class InstallerNetworkError extends Error {}
+
+export async function runInstaller(run: () => Promise<void>, signal: AbortSignal) {
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    try { return await run(); }
+    catch (error) {
+      if (!(error instanceof InstallerNetworkError) || attempt >= 3) throw error;
+      console.error(`Installer network failure; retrying (${attempt + 1}/3)`);
+      await delay(500 * attempt, undefined, { signal });
+    }
+  }
+}
+
 const DOCKER_PROXY_PORT = 65000;
 
 
 export interface BackendOptions {
+  offline?: boolean;
   distribution?: string;
   dockerImage?: string;
   containerMemoryMiB?: number;
@@ -139,6 +156,7 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
       if (await succeeds('docker', ['image', 'inspect', image])) {
         return;
       }
+      if (options.offline) throw new Error(`Offline Docker image missing: ${image}. Run prefetch online first.`);
       const packageDirectory = join(dirname(fileURLToPath(import.meta.url)), '..');
       const dockerDirectory = join(packageDirectory, 'runtime', 'docker');
       await run('docker', [
@@ -180,8 +198,10 @@ function dockerBackend(requireMacOs: boolean): HostBackend {
           ...dockerPlatformArgs(options),
           ...memoryArgs(options),
           '--name', containerName,
-          ...(options.sessionNetwork ? ['--network', options.sessionNetwork] : []),
-          '--publish', `127.0.0.1:${context.port}:${DOCKER_PROXY_PORT}`,
+          ...(options.offline ? ['--network', 'none', '--pull', 'never'] : [
+            ...(options.sessionNetwork ? ['--network', options.sessionNetwork] : []),
+            '--publish', `127.0.0.1:${context.port}:${DOCKER_PROXY_PORT}`,
+          ]),
           ...publishPorts.flatMap((port) => [
             '--publish', `127.0.0.1:${port}:${port}`
           ]),
@@ -400,13 +420,25 @@ async function run(command: string, args: string[], cwd: string): Promise<void> 
     await chmod(command, 0o755);
   }
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env: process.env, stdio: 'inherit' });
+    // Launcher output must not corrupt CLI JSON or the MCP stdio transport.
+    const child = spawn(command, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let networkFailure = false;
+    for (const stream of [child.stdout, child.stderr]) {
+      let tail = '';
+      stream.on('data', (chunk: Buffer) => {
+        const text = tail + chunk.toString();
+        if (/SocketTimeoutException|Connection reset|Read timed out|Connect timed out|Remote host terminated the handshake|HTTP (?:response code: )?50[234]/i.test(text)) networkFailure = true;
+        tail = text.slice(-80);
+      });
+      stream.pipe(process.stderr, { end: false });
+    }
     child.once('error', reject);
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error(`${command} exited with code ${code ?? 'unknown'}`));
+        const message = `${command} exited with code ${code ?? 'unknown'}`;
+        reject(networkFailure ? new InstallerNetworkError(message) : new Error(message));
       }
     });
   });

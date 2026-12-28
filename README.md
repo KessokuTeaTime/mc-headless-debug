@@ -9,13 +9,25 @@ Use `mchd` to reproduce a bug, inspect a running client or run a regression test
 You'll need Node.js 24+ with npm and Docker running Linux containers. Download the CLI archive and its `.sha256` file from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest), then run:
 
 ```sh
-shasum -a 256 -c mc-headless-debug-0.2.1.tgz.sha256
-npm install -g --offline --ignore-scripts ./mc-headless-debug-0.2.1.tgz
+shasum -a 256 -c mc-headless-debug-0.3.0.tgz.sha256
+npm install -g --offline --ignore-scripts ./mc-headless-debug-0.3.0.tgz
 mchd --version
 ```
 
 The archive includes all eight adapters and their Java bridges. The first game launch needs network access to download Minecraft and prepare the Docker image.
 
+To download the game and loader while your mod builds, run `mchd prefetch --adapter minecraft-java/26.3/fabric` in another terminal. This prepares the Docker cache without opening a game or reading the mod project. Subsequent projects using the same runtime share the installation.
+
+For portable HMCL or PCL installations on Windows, point `MCHD_RESOURCE_ROOTS` at the launcher folders. To prefer a BMCLAPI-compatible mirror for verified game files, use PowerShell:
+
+```powershell
+$env:MCHD_RESOURCE_ROOTS = 'D:\Games\HMCL;E:\PCL'
+$env:MCHD_MIRRORS = 'https://bmclapi2.bangbang93.com'
+$env:MCHD_DOWNLOAD_STRATEGY = 'mirror-first'
+mchd prefetch --adapter minecraft-java/26.3/fabric
+```
+
+After setup, run `mchd prefetch --check --adapter minecraft-java/26.3/fabric` to inspect the cache. In a configured project, `mchd smoke --offline` runs the client without external networking. The Docker image and prebuilt mods must already be available. See [download strategies and cache migration](docs/reference.md#preparing-dependencies).
 ## Try it on a mod
 
 Build the mod, then run these commands from its Gradle project:

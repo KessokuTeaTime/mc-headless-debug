@@ -119,14 +119,14 @@ export async function writeProjectFiles(root: string, config: ProjectConfig, sce
   }
 }
 
-export async function smoke(config: string) {
-  return runCheckedSuite(config, await runDoctor(config));
+export async function smoke(config: string, offline = false) {
+  return runCheckedSuite(config, await runDoctor(config), offline);
 }
 
-export async function runCheckedSuite(config: string, checks: AdapterCheck[]) {
+export async function runCheckedSuite(config: string, checks: AdapterCheck[], offline = false) {
   if (checks.some((check) => check.status === 'error')) return { passed: false, checks };
   const file = resolve(dirname(config), 'scenarios', 'smoke-suite.yaml');
-  const report = await regress({ config, file });
+  const report = await regress({ config, file, offline });
   return { passed: report.passed, checks, report: join(report.directory, 'report.json'), rows: report.rows };
 }
 

@@ -2,7 +2,7 @@ import { constants, existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { silentAudioEnvironment } from '@mc-headless-debug/engine';
+import { gameCacheDirectory, silentAudioEnvironment } from '@mc-headless-debug/engine';
 import type { ProjectConfig, Scenario } from '@mc-headless-debug/protocol';
 import { execa } from 'execa';
 import { z } from 'zod';
@@ -193,7 +193,7 @@ async function planProbe(input: z.input<typeof probeSchema>) {
   const { config, detected } = await planProject(source, { ...options, detect }, build);
   const extra = scenario ? await readScenario(resolve(source, scenario)) : undefined;
   const parent = await externalPath(source, output ?? join(homedir(), '.mchd', 'probes'));
-  const cache = await externalPath(source, process.env.MCHD_CACHE_DIR || join(parent, 'cache'));
+  const cache = await externalPath(source, gameCacheDirectory());
   const gradleHome = build ? await externalPath(source, process.env.GRADLE_USER_HOME || join(homedir(), '.gradle')) : undefined;
   const mods = detected?.mods ?? options.mods ?? [];
   await addDependencies(detected, dependencies);

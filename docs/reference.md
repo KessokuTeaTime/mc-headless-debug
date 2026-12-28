@@ -2,6 +2,7 @@
 
 [Installation and quick start](../README.md) · [Bridge protocol](protocol.md) · [Adapters](adapters.md)
 
+- [Preparing dependencies](#preparing-dependencies)
 - [First run in a Gradle project](#first-run-in-a-gradle-project)
 - [Fast iteration](#fast-iteration)
 - [Project detection](#project-detection)
@@ -29,6 +30,27 @@
 - [Releasing](#releasing)
 - [Security](#security)
 
+## Preparing dependencies
+
+After online preparation, `mchd warmup --offline`, `mchd smoke --offline`, `mchd iterate warm --offline` and `mchd iterate run test.yaml --offline` require a local Docker image, packaged bridge and verified game cache. Use prebuilt mod JARs. Repeat the flag on every iteration. The container runs with `--network none --pull never`; only local bridge RPC is forwarded through Docker exec. Multiplayer and published ports are incompatible. This isolates the game, not host-side commands or custom adapters.
+
+Set `MCHD_DOWNLOAD_STRATEGY` to `official` (ignore mirrors), `fallback` (default), `mirror-first`, or `auto` (sample origins during this preparation and favor higher verified throughput on subsequent files). No strategy skips content checks. `MCHD_PROGRESS=json` adds a five-second resource heartbeat, `etaSeconds` (null until the first completed file), and `minecraft.resume` events for detected partial transfers. An offset describes a resume attempt, not a guarantee the origin accepts ranges.
+
+`mchd upstreams` sends bounded HEAD requests to Mojang, Fabric, NeoForge, Maven Central and configured mirrors. `reachable` means an HTTP response arrived; check `status` separately. `MCHD_MIRRORS=https://bmclapi2.bangbang93.com` opts into BMCLAPI-style fallback for manifest-verified vanilla downloads only. List multiple HTTPS bases separated by commas. Official URLs are tried first; mirrors receive the asset path under `/assets`, libraries under `/maven`, and client/index paths unchanged. Loader and mod repositories are not rewritten. Set `MCHD_PROGRESS=json` for newline-delimited progress on stderr during asset and library downloads. Rates measure verified file bytes, not network traffic.
+
+To transfer templates between trusted machines with matching OS, architecture, loader and backend settings, stop installs and run `mchd cache export /media/drive/mchd`. Transfer the resulting `sha256` separately. On the destination set `MCHD_CACHE_DIR` to a **new**, unused path and run `mchd cache import /media/drive/mchd --sha256 <digest>`. Use `prefetch --check` to verify the target adapter. The export includes launcher JARs and completed game templates, not project state, Docker images or runtime logs. Treat it as executable code; keep it private and respect upstream licenses.
+
+On Linux ARM64, HeadlessMC can substitute architecture-specific LWJGL natives under x86 filenames. `resources.loaderManaged` lists those exceptions: only presence and nonzero size are checked, not the x86 digest.
+
+`mchd prefetch --check --adapter minecraft-java/26.3/fabric` inspects the local template without downloading or starting Docker (MCP `check: true`). `resources.missing` lists missing or damaged manifest files. `estimatedBytes` is their uncompressed file size before local reuse, or null without the version manifest or asset index. `offlineCacheReady` checks the marker, launcher and loader profile presence and vanilla resource hashes, not the Docker image, loader-specific Maven dependencies or network behavior of mods. Use `warmup` to test a real launch. For an already published but damaged template, set `MCHD_CACHE_DIR` to a fresh folder before running `prefetch` again.
+
+For portable HMCL or PCL, point `MCHD_RESOURCE_ROOTS` at the launcher folder or its `.minecraft` directory. Renamed version JARs are matched by content. For MultiMC, PolyMC, Prism and compatible forks point at the shared folder containing `libraries` and `assets`, not the instance's saves. Common user data locations are detected automatically; custom drives are never scanned. For example in PowerShell: `$env:MCHD_RESOURCE_ROOTS='D:\Games\PCL;E:\MultiMC'`.
+
+Missing vanilla libraries and asset objects are fetched with up to eight workers and verified before loader installation. `downloads` covers these files, excluding initial manifest/client setup and upstream loader downloads. Transient launcher network errors get up to two retries; Gradle builds are never retried.
+
+Run `mchd prefetch --adapter minecraft-java/26.3/fabric` without a project, or `mchd prefetch -c mchd.config.yaml` for the configured runtime. MCP: `minecraft_environment` with `action: prefetch` and optional `adapter`. This skips mod builds, game launch and world creation. Use `warmup` to verify a real launch, or `iterate warm` to retain a running client. `cacheHit` indicates that this process did not have to install the template. `timings` separates backend and launcher preparation, metadata, resources, loader and final dependency resolution. Zero installation times are normal on a hit.
+
+On a miss, mchd checks the official launcher, Prism Launcher, Fabric Loom and completed caches for matching client JARs, asset indexes, objects and libraries. Add nonstandard launcher roots with `MCHD_RESOURCE_ROOTS` (separate with `:` on Unix or `;` on Windows). Only manifest-sized files with matching SHA-1 are imported. No accounts, saves or mods are imported. `reused` reports local imports, not network bytes saved. Metadata and missing dependencies can still require network access.
 ## First run in a Gradle project
 
 In a trusted project with a built JAR, run `mchd onboard` to check prerequisites without starting Minecraft. Check `ready` and the selected backend, then run `mchd onboard --run`. No `init` is needed. An existing `mchd.config.yaml` selects its smoke suite. Otherwise the tool uses an external Docker probe.
@@ -46,7 +68,7 @@ mchd probe ../my-mod --adapter minecraft-java/26.3/fabric --mods build/libs/exam
 
 For source-only projects, `mchd probe ../my-mod --build` runs `gradlew --no-daemon build` in a temporary copy, then detects the new JARs. Only use this with trusted code: the wrapper runs on the host, not in a security sandbox. Symlinks and special files are rejected. Builds needing Git history, sibling projects or custom tasks should use prebuilt JARs. The copy is removed even on failure; the build log is kept.
 
-The result gives `workspace`, `config`, preflight `checks` and, when launched, the regression `report` and `rows`. The game session is removed even on assertion failure. Replay staged JARs with `mchd smoke -c <config>`; re-probe to pick up changes. `--prepare-only` stages a reusable external config without launching. `--debug` and `--audio` enable JVM debugging and silent audio capture. Runs occupy separate `run-*` directories under `~/.mchd/probes` or `--output <parent>`. Remove an unused run directory to reclaim its evidence and staged JARs. Sibling runs share `<parent>/cache` unless `MCHD_CACHE_DIR` is set. Keep outputs and caches outside the source tree.
+The result gives `workspace`, `config`, preflight `checks` and, when launched, the regression `report` and `rows`. The game session is removed even on assertion failure. Replay staged JARs with `mchd smoke -c <config>`; re-probe to pick up changes. `--prepare-only` stages a reusable external config without launching. `--debug` and `--audio` enable JVM debugging and silent audio capture. Runs occupy separate `run-*` directories under `~/.mchd/probes` or `--output <parent>`. Removing a run does not remove the shared game cache. Keep outputs and caches outside the source tree.
 
 For a project-owned configuration instead, run `mchd init --detect --backend docker`, then `mchd smoke`. Use `mchd doctor --json` for preflight alone. For [JVM debugging](#jvm-source-debugger), set `JAVA_HOME` to a full host JDK 21+ with `jdk.jdi`. Docker provides the game's own Java runtime. See [agent installation](#agent-installation) for MCP setup.
 
@@ -230,7 +252,7 @@ Pass both `--session` and `--target` to `call` or `scenario run` to reconnect fr
 
 `client start` returns immediately in `preparing`. `launching` means the installation is prepared, not that the game is ready. `ready` requires an authenticated `runtime.status` response with `gameReady` set; use `wait menuReady` for the title menu. Pass `--timeout-ms` to extend the default 15-minute startup budget. `client status` (MCP: `clientStatus`) and `session list` show `stopping`, `stopped` or `crashed` with the log path and available exit details. Screenshots and logs are kept under `<artifacts>/sessions/<session>/<target>/`.
 
-`.mchd/cache` stores resumable launcher, Fabric client and installer downloads and a prepared installation per version, loader and runtime platform. Set `MCHD_CACHE_DIR` to the same absolute local directory to reuse dependencies across trusted mod projects. Clients use private copies; saves and options never enter the shared template. Removing the cache while all clients are stopped forces new clients to prepare dependencies again. The launcher's own asset requests follow HeadlessMC's retry policy.
+Probes, sessions and iteration share `~/.mchd/probes/cache` by default, even with different output directories. Templates are keyed by game, loader and runtime platform. Set `MCHD_CACHE_DIR` to an existing trusted cache (including an older project's `.mchd/cache`) to avoid downloading it again. An explicit `runtime.options.cacheDirectory` takes precedence. Each client gets a private copy; saves and options are not shared. Stop clients before clearing the cache. HeadlessMC manages its own asset requests.
 
 To exercise two real clients from a source checkout, build the packages and bridge, then run `node .github/scripts/session-smoke.mjs <bridge-only-config> <unused-session-name>`. This starts both clients, captures their title screens, clicks Options on one, verifies the other stayed on the menu, and checks offline viewing and restart before stopping both.
 
@@ -627,6 +649,8 @@ The Viewer JVM tab and MCP `minecraft_debug` use the same controller (`request: 
 By default use runtime class and method names. Optionally set `runtime.options.debugMappings` to a project-relative Tiny v2 file containing `named` and `debugNamespace` (default `intermediary`) columns. `debugSources` lists Java source roots relative to the project, defaulting to `src/main/java` and `src/client/java`. Mapped stops include the runtime identifiers and a local source path when available.
 
 ## Agent installation
+
+The online installer retries interrupted archive transfers twice and resumes a partial file by SHA-256 on the next invocation. Servers without range support restart from byte zero. The complete archive must match the trusted digest before npm runs. `--offline` never requests a download.
 
 Extract the online Skill or the portable `minecraft-headless-debug-<version>.tar.gz` from [GitHub Releases](https://github.com/KessokuTeaTime/mc-headless-debug/releases/latest) into the agent's skills directory, outside the mod. Set `SKILL` to the absolute path of the extracted `minecraft-headless-debug` directory. From a trusted mod project:
 

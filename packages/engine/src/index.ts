@@ -6,9 +6,16 @@ import {
 } from '@mc-headless-debug/protocol';
 import { createRequire } from 'node:module';
 import { isAbsolute, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 
 export const ENGINE_API_VERSION = 1;
+
+// Preserve the existing default probe cache when switching to sessions or iterate.
+export function gameCacheDirectory(): string {
+  const override = process.env.MCHD_CACHE_DIR;
+  return override ? resolve(override) : resolve(homedir(), '.mchd', 'probes', 'cache');
+}
 
 // No trailing comma: OpenAL Soft must not fall back to a physical device.
 export const silentAudioEnvironment = {
@@ -61,6 +68,7 @@ export interface RuntimeAdapter {
   manifest: AdapterManifest;
   doctor?(context: AdapterContext): Promise<AdapterCheck[]>;
   detect(context: AdapterContext): Promise<AdapterDetection>;
+  prefetch?(context: AdapterContext, checkOnly?: boolean): Promise<Record<string, unknown>>;
   prepare(context: AdapterContext): Promise<PreparedRuntime>;
   launch(context: AdapterContext, runtime: PreparedRuntime): Promise<RuntimeProcess>;
 }

@@ -7,7 +7,7 @@ export {
 export { readProjectConfig, readScenario } from './config.js';
 export { runDoctor } from './doctor.js';
 export { diagnose } from './diagnosis.js';
-export { warmup } from './warmup.js';
+export { prefetch, warmup } from './warmup.js';
 export { burstSchema, captureBurst, captureTimed, scheduleSchema } from './burst.js';
 export { audio, audioSchema } from './audio.js';
 export { animation, animationRequestSchema, animationSchema, clock, clockSchema } from './animation.js';
