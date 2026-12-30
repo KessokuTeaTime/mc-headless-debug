@@ -43,6 +43,9 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -157,7 +160,8 @@ final class BridgeRuntime {
 			if (observation.result.isCancelled()) continue;
 			try {
 				JsonObject result = new JsonObject();
-				result.add("gui", this.inspectGui(minecraft, observation.components, observation.componentData, observation.traceSlot));
+				result.add("gui", this.inspectGui(minecraft, observation.components, observation.componentData,
+						observation.inventory, observation.traceSlot));
 				result.add("input", this.inputState(minecraft));
 				result.add("lifecycle", this.lifecycle(minecraft));
 				result.add("crosshair", FrameTarget.inspect(minecraft));
@@ -277,11 +281,12 @@ final class BridgeRuntime {
 			case "entity.spawn" -> this.spawnEntity(minecraft, call);
 			case "entity.configure" -> this.configureEntity(minecraft, call);
 			case "entity.remove" -> this.removeEntity(minecraft, call);
-			case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft, false, false, -1));
+			case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft, false, false, false, -1));
 			case "gui.trace" -> GuiTrace.request(call.params, call.result);
 			case "gui.observe" -> this.observeGui(call);
 			case "gui.open" -> call.result.complete(this.openGui(minecraft, call.params));
 			case "gui.click" -> call.result.complete(this.clickGui(minecraft, call.params));
+			case "gui.slot" -> call.result.complete(this.slotGui(minecraft, call.params));
 			case "gui.hover" -> call.result.complete(this.hoverGui(minecraft, call.params));
 			case "gui.scale" -> call.result.complete(this.scaleGui(minecraft, call.params));
 			case "window.resize" -> call.result.complete(FrameTarget.resize(minecraft, call.params));
@@ -1113,7 +1118,13 @@ final class BridgeRuntime {
 		);
 	}
 
-	private JsonObject inspectGui(Minecraft minecraft, boolean components, boolean componentData, int traceSlot) {
+	private JsonObject inspectGui(
+			Minecraft minecraft,
+			boolean components,
+			boolean componentData,
+			boolean inventory,
+			int traceSlot
+	) {
 		JsonObject result = new JsonObject();
 		Screen screen = MinecraftAccess.screen(minecraft);
 		var overlay = MinecraftAccess.overlay(minecraft);
@@ -1200,8 +1211,12 @@ final class BridgeRuntime {
 				value.addProperty("active", slot.isActive());
 				boolean personal = minecraft.player != null && slot.container == minecraft.player.getInventory();
 				value.addProperty("playerInventory", personal);
-				if ((components || componentData) && !personal) value.add("components", SlotComponents.fingerprints(minecraft, stack));
-				if (componentData && !personal) value.addProperty("componentData", SlotComponents.componentData(minecraft, stack));
+				if ((components || componentData) && (!personal || inventory)) {
+					value.add("components", SlotComponents.fingerprints(minecraft, stack));
+				}
+				if (componentData && (!personal || inventory)) {
+					value.addProperty("componentData", SlotComponents.componentData(minecraft, stack));
+				}
 				if (index == traceSlot && !personal) SlotComponents.capture(result, stack);
 				value.addProperty("hovered", slot == hoveredSlot);
 				value.addProperty("ref", this.reference(
@@ -1224,6 +1239,18 @@ final class BridgeRuntime {
 		}
 		result.add("slots", slots);
 		result.add("tooltip", tooltip);
+		if (inventory) {
+			ItemStack stack = minecraft.player == null
+					? ItemStack.EMPTY
+					: minecraft.player.containerMenu.getCarried();
+			JsonObject cursor = new JsonObject();
+			cursor.addProperty("index", -1);
+			cursor.addProperty("item", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+			cursor.addProperty("count", stack.getCount());
+			if (components || componentData) cursor.add("components", SlotComponents.fingerprints(minecraft, stack));
+			if (componentData) cursor.addProperty("componentData", SlotComponents.componentData(minecraft, stack));
+			result.add("cursor", cursor);
+		}
 
 		JsonArray chat = new JsonArray();
 		for (GuiMessage message : ((ChatComponentAccessor) MinecraftAccess.chat(minecraft))
@@ -1271,6 +1298,95 @@ final class BridgeRuntime {
 		JsonObject result = ok();
 		result.addProperty("handled", screen.mouseClicked(event, false));
 		screen.mouseReleased(event);
+		return result;
+	}
+
+	private JsonObject slotGui(Minecraft minecraft, JsonObject params) {
+		Screen screen = requireScreen(minecraft);
+		if (!(screen instanceof AbstractContainerScreen<?> containerScreen)) {
+			throw new BridgeRpcException(-32013, "No container screen is open");
+		}
+		var player = requirePlayer(minecraft);
+		if (minecraft.gameMode == null) {
+			throw new BridgeRpcException(-32012, "No game mode is available");
+		}
+
+		String operation = requiredString(params, "operation");
+		boolean drag = operation.equals("drag") || operation.equals("drag-right");
+		if (!drag && !operation.equals("left") && !operation.equals("right")
+				&& !operation.equals("shift") && !operation.equals("swap")
+				&& !operation.equals("collect") && !operation.equals("drop")
+				&& !operation.equals("drop-stack")) {
+			throw new BridgeRpcException(-32602, "Unknown slot operation: " + operation);
+		}
+		if (!params.has("slots") || !params.get("slots").isJsonArray()) {
+			throw new BridgeRpcException(-32602, "slots must be an array");
+		}
+		JsonArray slots = params.getAsJsonArray("slots");
+		if (drag ? slots.size() == 0 : slots.size() != 1) {
+			throw new BridgeRpcException(-32602, drag
+					? "Drag operations require at least one slot"
+					: "Slot operation requires exactly one slot");
+		}
+
+		int hotbar = -1;
+		if (operation.equals("swap")) {
+			hotbar = requiredInt(params, "hotbar");
+			if (hotbar < 0 || hotbar > 8) {
+				throw new BridgeRpcException(-32602, "hotbar must be between 0 and 8");
+			}
+		} else if (params.has("hotbar")) {
+			throw new BridgeRpcException(-32602, "hotbar is only valid for swap");
+		}
+
+		var menu = containerScreen.getMenu();
+		boolean[] seen = new boolean[menu.slots.size()];
+		for (JsonElement element : slots) {
+			if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
+				throw new BridgeRpcException(-32602, "slots must contain integer indexes");
+			}
+			double number = element.getAsDouble();
+			int slot = element.getAsInt();
+			if (number != slot || slot < 0 || slot >= menu.slots.size()) {
+				throw new BridgeRpcException(-32602, "Invalid slot index: " + element);
+			}
+			if (seen[slot]) {
+				throw new BridgeRpcException(-32602, "Duplicate slot index: " + slot);
+			}
+			seen[slot] = true;
+		}
+
+		int menuId = menu.containerId;
+		switch (operation) {
+			case "left" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), 0,
+					ContainerInput.PICKUP, player);
+			case "right" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), 1,
+					ContainerInput.PICKUP, player);
+			case "shift" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), 0,
+					ContainerInput.QUICK_MOVE, player);
+			case "swap" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), hotbar,
+					ContainerInput.SWAP, player);
+			case "collect" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), 0,
+					ContainerInput.PICKUP_ALL, player);
+			case "drop" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), 0,
+					ContainerInput.THROW, player);
+			case "drop-stack" -> BridgeApi.menuClick(minecraft.gameMode, menuId, slots.get(0).getAsInt(), 1,
+					ContainerInput.THROW, player);
+			case "drag", "drag-right" -> {
+				int type = operation.equals("drag-right") ? 1 : 0;
+				BridgeApi.menuClick(minecraft.gameMode, menuId, -999,
+						AbstractContainerMenu.getQuickcraftMask(0, type), ContainerInput.QUICK_CRAFT, player);
+				for (JsonElement element : slots) {
+					BridgeApi.menuClick(minecraft.gameMode, menuId, element.getAsInt(),
+							AbstractContainerMenu.getQuickcraftMask(1, type), ContainerInput.QUICK_CRAFT, player);
+				}
+				BridgeApi.menuClick(minecraft.gameMode, menuId, -999,
+						AbstractContainerMenu.getQuickcraftMask(2, type), ContainerInput.QUICK_CRAFT, player);
+			}
+			default -> throw new AssertionError(operation);
+		}
+		JsonObject result = new JsonObject();
+		result.addProperty("handled", true);
 		return result;
 	}
 
@@ -1324,7 +1440,8 @@ final class BridgeRuntime {
 			validateScreenshotName(screenshotName);
 		}
 		this.observations.add(new Observation(screenshotName, optionalBoolean(call.params, "components", false),
-				optionalBoolean(call.params, "componentData", false), optionalInt(call.params, "traceSlot", -1), call.result));
+				optionalBoolean(call.params, "componentData", false), optionalBoolean(call.params, "inventory", false),
+				optionalInt(call.params, "traceSlot", -1), call.result));
 	}
 
 	private JsonObject keyGui(Minecraft minecraft, JsonObject params) {
@@ -1775,6 +1892,7 @@ final class BridgeRuntime {
 			@Nullable String screenshotName,
 			boolean components,
 			boolean componentData,
+			boolean inventory,
 			int traceSlot,
 			CompletableFuture<JsonElement> result
 	) {

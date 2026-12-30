@@ -37,6 +37,26 @@ afterEach(async () => {
 });
 
 describe('recording', () => {
+  it('binds slot references and coordinates to the observing player only', async () => {
+    const { options, destination } = await fixture();
+    const bob = { ...destination, target: 'bob', artifacts: join(destination.artifacts, '..', 'bob') };
+    await recording(options, 'start');
+    const slot = { ref: 'same', x: 10, y: 20, width: 16, height: 16 };
+    await recordSuccessfulRpc(destination, 'gui.inspect', {}, { slots: [{ ...slot, index: 0 }] });
+    await recordSuccessfulRpc(bob, 'gui.observe', {}, { gui: { slots: [{ ...slot, index: 53 }] } });
+    await recordSuccessfulRpc(destination, 'gui.click', { ref: 'same', button: 0 }, {});
+    await recordSuccessfulRpc(bob, 'gui.hover', { x: 26, y: 21 }, {});
+    await recordSuccessfulRpc(bob, 'gui.click', { x: 25, y: 21, button: 1 }, {});
+    await recordSuccessfulRpc(bob, 'gui.click', { x: 25, y: 21, button: 0 }, {});
+    await recordSuccessfulRpc(bob, 'gui.slot', { operation: 'drag', slots: [53, 4] }, { handled: true });
+    await recording(options, 'stop');
+    const output = join(destination.artifacts, '..', 'slots.yaml');
+    await recording(options, 'export', output);
+    expect(parse(await readFile(output, 'utf8')).steps.map((s: { with: unknown }) => s.with)).toEqual([
+      { slot: 0, button: 0 }, { x: 26, y: 21 }, { slot: 53, button: 1 }, { x: 25, y: 21, button: 0 },
+      { operation: 'drag', slots: [53, 4] }
+    ]);
+  });
   it('records successful actions with stable selectors and tick timing while excluding probes and secrets', async () => {
     const { options, destination } = await fixture();
     await recording(options, 'start');

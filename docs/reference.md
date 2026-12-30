@@ -330,7 +330,7 @@ mchd watch container alice bob --session coop --components \
 
 A vanilla double chest uses GUI order: the `type=right` block supplies indices 0–26 and its `type=left` partner supplies 27–53. The example faces south. The server checks both block states and reads the halves sequentially. MCP and YAML use `serverBlock`, `secondBlock` (coordinate arrays) and `containerType`.
 
-`compare` reports `flow` from the first client to each other client when slots differ. Watch samples add `sincePrevious` for clients whose shared contents changed. `itemNet` is the signed quantity change per item; `conserved` checks each item and, when enabled, its component identity. `sources` and `destinations` describe observed decreases and increases, not proven transfers. The cursor, personal inventory and world drops are outside this accounting.
+`compare` reports `flow` from the first client to each other client when slots differ. Watch samples add `sincePrevious` for clients whose contents changed. `itemNet` is the signed quantity change per item; `conserved` checks each item and, when enabled, its component identity. `sources` and `destinations` describe observed decreases and increases, not proven transfers. By default only shared slots are included. With `--inventory`, each client's `sincePrevious` also includes that player's own 36 inventory slots and carried stack (index -1). Other players' inventories and world drops are outside that view. Never sum all clients' counts: each observes the same shared container.
 
 In YAML, `target` overrides the CLI default, `parallel` dispatches concurrent calls, `barrier` waits for each target's condition, and `assert: {path: length, equals: 2}` checks a call's result. Concurrent dispatch does not guarantee same-tick execution. The optional `.github/scripts/multiplayer-smoke.mjs <config> <session>` requires a running test server named `server` and modifies its world.
 
@@ -396,6 +396,7 @@ Use a disposable session. Checkpoints interrupt running instances to flush world
 mchd snapshot create before-open --session coop
 mchd snapshot list --session coop
 mchd record start --session coop
+# Inspect each player's GUI before a coordinate click to record a stable slot index.
 mchd act chat 'Ready' --session coop --target alice
 mchd record stop --session coop
 mchd scenario export --session coop --output reproduce.yaml
@@ -478,6 +479,36 @@ fix: {replace: mod.jar, candidate: fixed/mod.jar, guards: checks.yaml}
 Select evidence by supplying at least one of `session`, `experiment` (HUD experiment file) or `scenario`. A session enables log diagnosis (`target` defaults to alice); an unready client stops live investigation. Add `compare: {kind: players, targets: [alice, bob]}` to recheck multiplayer discrepancies. Visual controls isolate combination failures. A scenario triggers independent replay, optional call reduction, then write tracing or paired fix verification only after reproduction. `from` replaces setup and replay with a retained checkpoint report. `source` lists optional source roots.
 
 The default budget allows six launch attempts, one concurrent game, 200 drained JDI events and 30 minutes. Limits apply per inquiry. Time is checked between launches, actions and strategies; in-flight calls and safe shutdown can overrun. Event batches exceeding the allowance stop analysis, not the JVM at the exact event. Reports under `artifacts/inquiries` distinguish observed evidence, writer locations and hypotheses. A nonzero exit requires review.
+
+## Replay player gestures
+
+Use an open storage menu in a disposable session. `mchd observe --inventory` reports the carried stack in `gui.cursor`. Use menu indices from `gui.slots`, not screen coordinates or inventory NBT IDs.
+
+```sh
+mchd watch container alice bob --session coop --inventory --server-block 0,65,0 --duration-ms 30000
+```
+
+After the first sample, use another terminal to perform the actions. For example, split 26 diamonds and put half into an empty slot:
+
+```sh
+mchd act slot right 0 --session coop --target alice
+mchd act slot left 1 --session coop --target alice
+```
+
+| Operation | Effect |
+| --- | --- |
+| `left`, `right` | Vanilla pickup, placement, split or exchange |
+| `shift` | Quick move between shared and personal slots |
+| `swap 0 --hotbar 2` | Exchange menu slot 0 with the third hotbar slot |
+| `drag 1,2,3`, `drag-right 1,2,3` | Distribute the carried stack evenly or one per eligible slot |
+| `collect` | Double-click collection; pick up a stack first, then target its emptied slot |
+| `drop`, `drop-stack` | Throw one item or the stack from the selected slot |
+
+These are game menu actions, not desktop input or recordings of arbitrary physical clicks. MCP: `minecraft_act` with `action: {type: slot, operation: drag, slots: [1, 2, 3]}`. `record` also exports these actions as `gui.slot` steps.
+
+For automatic reduction use `repro plan`, `reduce` or `verify` with `--observed` on the watch evidence. `--inventory` implies fingerprints. Add `--component-data` for stacks with persistent patches, including personal slots. Keep this evidence private. Start with empty cursors, use only sequential `act slot` gestures (at most 16), and keep the menus open. Do not mix in server writes, other actions or JDI. The final shared-slot divergence must persist as described below. A missing timeline baseline, failed input, overlapping operations or an incomplete action record prevents replay. The watch uses the last 1,000 RPC records per player.
+
+Replay restores the container and both players' visible inventories, then runs gestures in order with two ticks between them, not at their original wall-clock speed. A deletion must reproduce the full shared and personal outcome to replace the original input. `different-state` means the server and control agree but no longer match the recorded state. Verification checks both players' final personal slots and cursors, not dropped entities, armor or offhand items. The exported YAML clears players' inventories and nearby dropped items; use it only in a disposable world.
 
 ## Replay a component difference
 

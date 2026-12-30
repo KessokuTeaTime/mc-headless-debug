@@ -6,6 +6,7 @@ import { scenarioSchema, scenarioTargetSchema } from '@mc-headless-debug/protoco
 import { z } from 'zod';
 import { componentArgument, componentData } from './component-data.js';
 import { slotFlow } from './slot-flow.js';
+import { recordedGesture } from './gestures.js';
 import { containerLayout, containerType, position, readCommands, type Layout } from './container-layout.js';
 
 const index = z.int().min(0).max(53);
@@ -25,7 +26,7 @@ export function restoreStack(value: z.infer<typeof captured>, raw: boolean) {
 const chest = z.array(captured).max(54).refine(rows => rows.every((row, i) => row.index === i &&
   (row.item === 'minecraft:air') === (row.count === 0)), 'Expected ordered shared slots');
 const player = z.string().regex(/^[a-zA-Z0-9_]{1,16}$/).refine(name => name.toLowerCase() !== 'server');
-const settings = z.object({ components: z.literal(true), componentData: z.boolean().default(false), serverBlock: position,
+const settings = z.object({ components: z.literal(true), inventory: z.boolean().default(false), componentData: z.boolean().default(false), serverBlock: position,
   secondBlock: position.optional(), containerType: containerType.default('chest') });
 const header = z.object({
   event: z.literal('start'), session: scenarioTargetSchema, targets: z.tuple([player, player]),
@@ -33,6 +34,7 @@ const header = z.object({
 });
 const timestamp = z.iso.datetime();
 const sample = z.object({ sample: z.int().positive(), recordedAt: timestamp, equal: z.boolean(),
+  personal: z.record(z.string(), z.array(captured.extend({ index: z.int().min(-1).max(89) })).length(37)).optional(),
   slots: z.record(z.string(), chest), server: z.object({ differences: z.array(z.object({
     index, expected: z.object({ item, count: z.int(), componentData: z.string().optional() }), mismatched: z.array(z.object({ target: player }))
   })) }) });
@@ -99,6 +101,7 @@ async function observedCapture(file: string) {
   let failure: z.infer<typeof observedSample> | undefined;
   let last: z.infer<typeof observedSample> | undefined;
   let size = 0;
+  let gestures: z.infer<typeof recordedGesture>[] = [];
   let complete = false;
   for await (const row of rows(file)) {
     if (!start) {
@@ -110,6 +113,10 @@ async function observedCapture(file: string) {
     if (complete) throw new Error('Unexpected data after watch end');
     if (row.event === 'end') {
       z.object({ reason: z.literal('duration'), samples: z.literal(last?.sample ?? 0), trace: z.never().optional() }).parse(row);
+      if (start.settings.inventory) {
+        if (row.incomplete) throw new Error(`Incomplete player inputs: ${row.incomplete}`);
+        gestures = z.array(recordedGesture).min(1).max(16).parse(row.gestures);
+      }
       complete = true;
       continue;
     }
@@ -121,6 +128,13 @@ async function observedCapture(file: string) {
         !isDeepStrictEqual(current.server.block, start.settings.serverBlock) || current.server.containerType !== start.settings.containerType ||
         !isDeepStrictEqual(current.server.secondBlock, start.settings.secondBlock)) throw new Error('Inconsistent watch samples or server block');
     for (const target of start.targets) {
+      if (start.settings.inventory) {
+        const slots = current.personal?.[target];
+        if (!slots || slots.some((s, i) => s.index !== (i === 36 ? -1 : size + i) || (s.count === 0) !== (s.item === 'minecraft:air'))) {
+          throw new Error('Expected ordered player inventory, hotbar and cursor');
+        }
+        if (!initial && slots[36]!.count) throw new Error('Begin recording with an empty cursor');
+      }
       if (current.slots[target]?.length !== size || !Object.hasOwn(current.clocks, target) ||
           (last && current.clocks[target]!.tick < last.clocks[target]!.tick)) throw new Error(`Missing snapshot or invalid clock for ${target}`);
     }
@@ -132,7 +146,8 @@ async function observedCapture(file: string) {
       initial = current;
       continue;
     }
-    if (failure && isDeepStrictEqual(failure.slots, current.slots) && isDeepStrictEqual(failure.server, current.server) && !current.equal) continue;
+    if (failure && isDeepStrictEqual(failure.slots, current.slots) && isDeepStrictEqual(failure.personal, current.personal) &&
+        isDeepStrictEqual(failure.server, current.server) && !current.equal) continue;
     failure = undefined;
     if (observedSubject(current, start.targets, start.settings.componentData)) failure = current;
   }
@@ -145,7 +160,19 @@ async function observedCapture(file: string) {
   const diff = failure.server.differences.reduce((a, b) => a.index < b.index ? a : b);
   const subject = diff.mismatched[0]!.target;
   const evidence = { kind: 'observed' as const, samples: last.sample - failure.sample + 1, durationMs: last.elapsedMs - failure.elapsedMs };
-  return { start, initial, failure, subject, slot: diff.index, hits: [], evidence, through: last.recordedAt };
+  let previous = initial.recordedAt;
+  const ids = new Set<string>();
+  for (const action of gestures) {
+    if (!start.targets.includes(action.target) || ids.has(action.id) || action.params.slots.some(i => i >= size + 36)) {
+      throw new Error('Invalid player, slot or duplicate gesture');
+    }
+    if (action.startedAt < previous || action.recordedAt < action.startedAt || action.recordedAt > failure.recordedAt) {
+      throw new Error('Overlapping player input or operation outside the recorded trigger window');
+    }
+    previous = action.recordedAt;
+    ids.add(action.id);
+  }
+  return { start, initial, failure, subject, slot: diff.index, hits: [], evidence, through: last.recordedAt, gestures };
 }
 
 async function tracedCapture(file: string) {
@@ -159,7 +186,11 @@ async function tracedCapture(file: string) {
   let confirmed = false, complete = false;
   let lastSample = 0;
   for await (const row of rows(file)) {
-    if (!start) { start = header.parse(row); continue; }
+    if (!start) {
+      start = header.parse(row);
+      if (start.settings.inventory) throw new Error('Record gestures without JDI and use --observed');
+      continue;
+    }
     if (complete || row.event === 'start' || row.event === 'error') throw new Error('Invalid watch sequence');
     const { traceSlot: slot, traceTarget: subject } = start.settings;
     const control = start.targets.find(t => t !== subject);
@@ -211,11 +242,11 @@ async function tracedCapture(file: string) {
   }
   if (!start || !initial || !failure || !confirmed || !complete || !hits.length) throw new Error('Need a complete capture with a sustained count mismatch and a direct writer');
   return { start, initial, failure, subject: start.settings.traceTarget, slot: start.settings.traceSlot, hits,
-    evidence: { kind: 'direct-write' as const }, through: failure.recordedAt };
+    evidence: { kind: 'direct-write' as const }, through: failure.recordedAt, gestures: [] };
 }
 
 export async function extractRepro(file: string, timeline = resolve(dirname(file), '../server/timeline.ndjson'), observed = false) {
-  const { start, initial, failure, subject, slot, hits, evidence, through } = await (observed ? observedCapture(file) : tracedCapture(file));
+  const { start, initial, failure, subject, slot, hits, evidence, through, gestures } = await (observed ? observedCapture(file) : tracedCapture(file));
   const block = start.settings.serverBlock;
   const layout = containerLayout(start.settings);
   const reads = new Set(readCommands(layout));
@@ -231,6 +262,7 @@ export async function extractRepro(file: string, timeline = resolve(dirname(file
     if (time <= initial.recordedAt || time > through) continue;
     const { command } = z.object({ command: z.string() }).parse(row.params);
     if (reads.has(command)) continue;
+    if (gestures.length) throw new Error('Do not mix server writes and player gestures in one recording');
     if (time > failure.recordedAt) throw new Error('Server operation during confirmation window');
     if (row.status !== 'ok') throw new Error('Failed server operation in recording');
     const id = z.uuid().parse(row.id);
@@ -243,7 +275,7 @@ export async function extractRepro(file: string, timeline = resolve(dirname(file
   const divergent = failure.slots[subject]!.map(s => restoreStack(s, raw));
   const replay = original.slice();
   for (const { id, ...action } of actions) replay[action.index] = action;
-  if (!actions.length || !isDeepStrictEqual(replay, reference) || isDeepStrictEqual(original, reference)) {
+  if (!gestures.length && (!actions.length || !isDeepStrictEqual(replay, reference) || isDeepStrictEqual(original, reference))) {
     throw new Error('Server writes do not explain the recorded control state');
   }
   const mismatches = reference.flatMap((expected, index) => {
@@ -256,13 +288,20 @@ export async function extractRepro(file: string, timeline = resolve(dirname(file
   });
   const primary = mismatches.find(m => m.slot === slot);
   if (!primary || (!observed && mismatches.length !== 1)) throw new Error('Direct evidence must isolate the traced slot');
-  return { subject, control, initial: original, actions, hits, evidence, sample: failure.sample, block, layout,
-    componentData: raw, ...primary, mismatches, flow: { control: slotFlow(original, reference),
-      subject: slotFlow(original, divergent), difference: slotFlow(reference, divergent) } };
+  const inventories = (frame: z.infer<typeof sample>) => Object.fromEntries(start.targets.map(target =>
+    [target, frame.personal![target]!.map(s => restoreStack(s, raw))]));
+  const inventory = gestures.length ? { initial: inventories(initial), final: inventories(failure), reference } : undefined;
+  const inputs: Actions = gestures.length ? gestures : actions;
+  const transfer = (target: string, final: typeof original) => inventory
+    ? slotFlow(original.concat(inventory.initial[target]!), final.concat(inventory.final[target]!))
+    : slotFlow(original, final);
+  return { subject, control, initial: original, actions: inputs, inventory, hits, evidence, sample: failure.sample, block, layout,
+    componentData: raw, ...primary, mismatches, flow: { control: transfer(control, reference),
+      subject: transfer(subject, divergent), difference: slotFlow(reference, divergent) } };
 }
 
 export type Plan = Awaited<ReturnType<typeof extractRepro>>;
-export type Actions = Plan['actions'];
+export type Actions = ((z.infer<typeof stack> & { id: string }) | z.infer<typeof recordedGesture>)[];
 export function replacement(value: Plan['expected']) {
   return `item replace block ${Math.floor(value.index / 27)} 65 0 container.${value.index % 27} with ${value.item}${componentArgument(value.components)}${value.count ? ` ${value.count}` : ''}`;
 }
@@ -277,6 +316,20 @@ export function chestScenario(plan: Plan, actions?: Actions) {
   const patches = plan.componentData ? plan.mismatches.flatMap(({ slot, fingerprints }) => players.map(target => ({
     target, call: 'gui.observe', with: { components: true }, assert: { path: `gui.slots.${slot}.components`, equals: fingerprints }
   }))) : [];
+  const inventory = plan.inventory;
+  const personal = inventory ? players.flatMap(target => [server(`clear ${target}`),
+    ...inventory.initial[target]!.flatMap((s, i) => {
+      if (!s.count) return [];
+      const slot = i < 27 ? `inventory.${i}` : `hotbar.${i - 27}`;
+      return [server(`item replace entity ${target} ${slot} with ${s.item}${componentArgument(s.components)} ${s.count}`)];
+    })]) : [];
+  const triggers = [];
+  for (const action of actions ?? []) {
+    if ('params' in action) {
+      triggers.push({ target: action.target, call: 'gui.slot', with: action.params },
+        { target: action.target, call: 'wait.ticks', with: { ticks: 2 } });
+    } else triggers.push(server(replacement(action)));
+  }
   const setup = plan.layout.size === 54 ? [server('setblock 1 65 0 air'),
     server('setblock 0 65 0 chest[facing=south,type=right]'), server('setblock 1 65 0 chest[facing=south,type=left]')]
     : [server(`setblock 0 65 0 ${plan.layout.type}`)];
@@ -284,9 +337,10 @@ export function chestScenario(plan: Plan, actions?: Actions) {
     { barrier: { targets: players, condition: 'worldReady' } },
     server(`tp ${plan.control} 0 -59 0`), server(`tp ${plan.subject} 0 -59 4`), wait(15),
     server('forceload add 0 0'), server('fill -3 64 -3 3 64 3 stone'), server('setblock 0 65 0 air'), ...setup,
-    ...plan.initial.filter(s => s.count).map(s => server(replacement(s))),
+    ...(inventory ? [server('kill @e[type=minecraft:item,x=0,y=65,z=0,distance=..12]')] : []),
+    ...personal, ...plan.initial.filter(s => s.count).map(s => server(replacement(s))),
     server(`tp ${plan.control} 0.5 65 2.5 180 30`), server(`tp ${plan.subject} 2.5 65 0.5 90 30`), wait(15),
     { parallel: players.map(target => ({ target, call: 'player.useBlock', with: { x: 0, y: 65, z: 0 } })) }, wait(10),
-    ...(actions ? [...actions.map(action => server(replacement(action))), wait(15), ...checks, ...patches] : [])
+    ...(actions ? [...triggers, wait(15), ...checks, ...patches] : [])
   ] });
 }

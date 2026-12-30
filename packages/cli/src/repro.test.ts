@@ -8,6 +8,7 @@ import { chestScenario, extractRepro, parseReplacement, replacement, restoreStac
 import { componentData } from './component-data.js';
 import { parseItems } from './container-authority.js';
 import { containerLayout } from './container-layout.js';
+import { gesture, gestureHistory } from './gestures.js';
 
 const stack = (count: number, index = 0) => ({ index, item: count ? 'minecraft:diamond' : 'minecraft:air', count, components: {} });
 const chest = (count: number) => Array.from({ length: 27 }, (_, i) => stack(i ? 0 : count, i));
@@ -77,6 +78,56 @@ async function observed(frames: object[], options: { traced?: boolean; strict?: 
   } finally { await rm(dir, { recursive: true }); }
 }
 
+it('preserves the acting player, ordered menu actions, and private guard slots', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gesture-'));
+  try {
+    const file = join(dir, 'watch.ndjson'), timeline = join(dir, 'server.ndjson');
+    const header = { ...start, settings: { serverBlock: [1, 2, 3], components: true, inventory: true } };
+    const bag = () => Array.from({ length: 37 }, (_, i) => stack(0, i === 36 ? -1 : 27 + i));
+    const frames = [1, 2, 3, 4].map(n => ({ ...observation(n), personal: { a: bag(), b: bag() } }));
+    frames[0]!.slots = { a: chest(26), b: chest(26) };
+    for (const f of frames.slice(1)) f.personal.a[36] = stack(13, -1);
+    const move = { id: randomUUID(), target: 'a', startedAt: time(1.3), recordedAt: time(1.5), params: { operation: 'right', slots: [0] } };
+    const save = async (gestures: unknown[]) => writeFile(file, [header, ...frames,
+      { event: 'end', reason: 'duration', samples: frames.length, gestures }].map(row => JSON.stringify(row)).join('\n'));
+    await writeFile(timeline, '');
+    const read = () => extractRepro(file, timeline, true);
+    await save([move]);
+    const p = await read();
+    const steps = chestScenario(p, p.actions).steps;
+    expect(p.flow.control).toMatchObject({ conserved: true, changes: [{ destinations: [{ index: -1, count: 13 }] }] });
+    expect(steps).toContainEqual(expect.objectContaining({ target: 'a', call: 'gui.slot', with: move.params }));
+    const state = { server: chest(13), control: chest(13), subject: chest(13), personal: frames[1]!.personal };
+    expect(classifyReplay(p, chest(13), state)).toBe('pass');
+    expect(classifyReplay(p, chest(13), { ...state, personal: { a: bag(), b: bag() } })).toBe('regressed');
+    expect(classifyReplay(p, chest(12), state)).toBe('different-state');
+    await save([move, { ...move, id: randomUUID(), target: 'b' }]);
+    await expect(read()).rejects.toThrow('Overlapping');
+    await save([{ ...move, target: 'other' }]);
+    await expect(read()).rejects.toThrow('Invalid player');
+    await save([{ ...move, params: { operation: 'shift', slots: [63] } }]);
+    await expect(read()).rejects.toThrow('Invalid player');
+    await save([move]);
+    await writeFile(timeline, JSON.stringify({ session: 'case', target: 'server', method: 'server.command',
+      recordedAt: time(1.7), params: { command: 'item replace block 1 2 3 container.0 with diamond 13' } }));
+    await expect(read()).rejects.toThrow('mix server writes');
+    frames[0]!.personal.a[36] = stack(1, -1);
+    await save([move]);
+    await expect(read()).rejects.toThrow('empty cursor');
+  } finally { await rm(dir, { recursive: true }); }
+});
+
+it('rejects ambiguous gestures and incomplete or unrelated input without retaining private parameters', () => {
+  for (const params of [{ operation: 'drag', slots: [1, 1] }, { operation: 'left', slots: [0, 1] },
+    { operation: 'swap', slots: [0] }, { operation: 'swap', slots: [0], hotbar: 9 }, { operation: 'drop', slots: [-1] },
+    { operation: 'drop-stack', slots: [0], hotbar: 1 }]) expect(gesture.safeParse(params).success).toBe(false);
+  const row = { schemaVersion: 1 as const, id: randomUUID(), status: 'ok' as const, method: 'gui.observe', recordedAt: time(1) };
+  expect(gestureHistory([[row]], time(0))).toHaveProperty('incomplete');
+  const chat = { ...row, method: 'chat.send', recordedAt: time(2), params: { message: 'secret' } };
+  const result = gestureHistory([[row, chat]], time(1));
+  expect(result).toHaveProperty('incomplete');
+  expect(JSON.stringify(result)).not.toContain('secret');
+});
 it('infers the subject from authority, not argument order, without claiming a writer', async () => {
   const frames = [1, 2, 3, 4].map(observation);
   await expect(observed(frames)).resolves.toMatchObject({ subject: 'b', control: 'a', slot: 0, hits: [],

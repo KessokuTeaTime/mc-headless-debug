@@ -22,7 +22,8 @@ interface RecordingState {
   startedAt: string;
   active: boolean;
   steps: ScenarioCallStep[];
-  selectors: Record<string, Selector>;
+  selectors: Record<string, Record<string, Selector>>;
+  bounds?: Record<string, { slot: number; x: number; y: number; width: number; height: number }[]>;
   ticks: Record<string, number>;
 }
 
@@ -75,7 +76,12 @@ function clock(value: unknown): number | undefined {
   return clock(source.lifecycle);
 }
 
-function rememberSelectors(state: RecordingState, result: unknown): void {
+function rememberSelectors(state: RecordingState, key: string, result: unknown): void {
+  const selectors: Record<string, Selector> = Object.create(null);
+  state.selectors[key] = selectors;
+  state.bounds ??= {};
+  const bounds: NonNullable<RecordingState['bounds']>[string] = [];
+  state.bounds[key] = bounds;
   if (typeof result !== 'object' || result === null) return;
   const root = result as Record<string, unknown>;
   const gui = typeof root.gui === 'object' && root.gui !== null ? root.gui as Record<string, unknown> : root;
@@ -95,9 +101,14 @@ function rememberSelectors(state: RecordingState, result: unknown): void {
       if (typeof value !== 'object' || value === null) continue;
       const item = value as Record<string, unknown>;
       if (typeof item.ref !== 'string' || item.visible === false || item.active === false) continue;
-      if (kind === 'slots' && typeof item.index === 'number') state.selectors[item.ref] = { slot: item.index };
-      else if (typeof item.message === 'string' && visibleMessages.get(item.message) === 1) {
-        state.selectors[item.ref] = { text: item.message };
+      if (kind === 'slots' && typeof item.index === 'number') {
+        selectors[item.ref] = { slot: item.index };
+        const { x, y, width, height } = item;
+        if (typeof x === 'number' && typeof y === 'number' && typeof width === 'number' && typeof height === 'number') {
+          bounds.push({ slot: item.index, x, y, width, height });
+        }
+      } else if (typeof item.message === 'string' && visibleMessages.get(item.message) === 1) {
+        selectors[item.ref] = { text: item.message };
       }
     }
   }
@@ -119,7 +130,7 @@ export async function recordSuccessfulRpc(
     const state = await readState(path);
     if (state?.active !== true) return;
     if (method === 'gui.inspect' || method === 'gui.observe') {
-      rememberSelectors(state, result);
+      rememberSelectors(state, key, result);
       const observed = clock(result);
       if (observed !== undefined) state.ticks[key] = observed;
       await atomicWrite(path, state);
@@ -129,11 +140,22 @@ export async function recordSuccessfulRpc(
     const withParams = structuredClone(params);
     const ref = typeof withParams.ref === 'string' ? withParams.ref : undefined;
     if (ref !== undefined) {
-      const selector = state.selectors[ref];
+      const selector = state.selectors[key]?.[ref];
       if (selector === undefined) return;
       delete withParams.ref;
       Object.assign(withParams, selector);
+    } else if (method === 'gui.click' || method === 'gui.hover') {
+      const { x, y } = withParams;
+      if (typeof x === 'number' && typeof y === 'number') {
+        const hits = state.bounds?.[key]?.filter(b => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
+        if (hits?.length === 1) {
+          delete withParams.x;
+          delete withParams.y;
+          withParams.slot = hits[0]!.slot;
+        }
+      }
     }
+    if (method !== 'gui.hover' && state.bounds) delete state.bounds[key];
     const previous = state.ticks[key];
     const nextTick = clock(result);
     if (!method.startsWith('execution.') && method !== 'server.command' && nextTick !== undefined && previous !== undefined && nextTick > previous) {

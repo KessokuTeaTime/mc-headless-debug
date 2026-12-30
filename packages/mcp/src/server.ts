@@ -265,7 +265,7 @@ server.registerTool('minecraft_focus', {
 
 server.registerTool('minecraft_observe', {
   description: 'Read UI, slots, crosshair hit, held item, tooltip, recent chat, cursor and lifecycle on one rendered frame.',
-  inputSchema: { ...targetSchema, screenshot: z.boolean().default(false) }
+  inputSchema: { ...targetSchema, screenshot: z.boolean().default(false), inventory: z.boolean().optional() }
 }, async options => {
   const frame = await observe(options);
   const text = { type: 'text' as const, text: JSON.stringify(frame) };
@@ -274,7 +274,7 @@ server.registerTool('minecraft_observe', {
 });
 
 server.registerTool('minecraft_act', {
-  description: 'Click or hover by ref, text, slot or coordinates; change GUI scale, chat or use a block.',
+  description: 'Use type slot for menu gestures (operation, ordered slots and zero-based hotbar for swap). Also click or hover by ref, text, slot or coordinates; change GUI scale, chat or use a block.',
   inputSchema: { ...targetSchema, action: actionSchema }
 }, async ({ action, ...options }) => ({
   content: [{ type: 'text', text: JSON.stringify(await act(options, action)) }]
@@ -296,7 +296,7 @@ server.registerTool('minecraft_scenario', {
   return { content: [{ type: 'text', text: steps.join('\n') }] };
 });
 server.registerTool('minecraft_watch_container', {
-  description: 'Sample shared slots and save NDJSON plus mismatch screenshots. componentData saves persistent patches for replay, including private text. traceTarget drains JDI events; traceSlot filters by stack identity and source indexes a local mod project.',
+  description: 'Watch shared slots. inventory includes private slots, carried items and gui.slot actions for observed replay. componentData saves patches including private text. Use traceTarget separately for JDI; traceSlot filters stack identity and source indexes a local mod project.',
   inputSchema: { config: targetSchema.config, session: z.string(), targets: z.array(z.string()).min(2), ...watchOptions.shape }
 }, async ({ targets, ...options }) => ({
   content: [{ type: 'text', text: JSON.stringify(await watchContainer(options, targets)) }]

@@ -91,6 +91,7 @@ export const MINECRAFT_CAPABILITIES = [
   'gui.scale',
   'gui.open',
   'gui.click',
+  'gui.slot',
   'gui.key',
   'gui.type',
   'input.dispatch',

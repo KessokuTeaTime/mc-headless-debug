@@ -32,10 +32,12 @@ export const reproSchema = z.discriminatedUnion('action', [
 
 type Slots = Plan['initial'];
 type Variant = Awaited<ReturnType<typeof variants>>['before'];
-type State = { control: Slots; subject: Slots; server: Slots };
+type State = { control: Slots; subject: Slots; server: Slots; personal?: Record<string, Slots> };
 
-export function classifyReplay(plan: Plan, expected: Slots, state: State) {
-  if (!isDeepStrictEqual(state.server, expected) || !isDeepStrictEqual(state.control, expected)) return 'inconclusive';
+export function classifyReplay(plan: Plan, expected: Slots, state: State, initial = false) {
+  if (!isDeepStrictEqual(state.server, state.control)) return 'inconclusive';
+  if (!isDeepStrictEqual(state.server, expected)) return plan.inventory ? 'different-state' : 'inconclusive';
+  if (plan.inventory && !isDeepStrictEqual(state.personal, initial ? plan.inventory.initial : plan.inventory.final)) return 'regressed';
   if (isDeepStrictEqual(state.subject, expected)) return 'pass';
   let matched = 0;
   for (const [index, value] of expected.entries()) {
@@ -53,14 +55,21 @@ type Trial = { phase: string; operations: string[]; outcome: ReturnType<typeof c
 async function replay(config: string, session: string, plan: Plan, directory: string) {
   const client = async (target: string) => RpcClient.fromEndpoint((await readTargetConfig({ config, session, target })).endpoint);
   const server = await client('server');
-  await runScenario(chestScenario(plan), undefined, directory, client, () => {});
+  const setup = chestScenario(plan);
+  await runScenario(setup, undefined, directory, client, () => {});
+  const inventory = plan.inventory;
+  const stack = z.object({ index: z.int(), item: z.string(), count: z.int(), components: z.record(z.string(), z.string()),
+    componentData: z.string().optional() });
+  const decode = (s: z.infer<typeof stack>) => plan.componentData ? restoreStack(s, true) : s;
   const layout = replayLayout(plan.layout);
   const snapshot = async (target: string) => {
-    const { gui } = await observe({ config, session, target, components: true, componentData: plan.componentData });
-    const slots = gui.slots?.filter(s => s.playerInventory === false);
-    return z.array(z.object({ index: z.int(), item: z.string(), count: z.int(), components: z.record(z.string(), z.string()),
-      componentData: z.string().optional() })).length(layout.size).parse(slots).sort((a, b) => a.index - b.index)
-      .map(s => plan.componentData ? restoreStack(s, true) : s);
+    const { gui } = await observe({ config, session, target, components: true, inventory: !!inventory, componentData: plan.componentData });
+    const slots = z.array(stack).length(layout.size).parse(gui.slots?.filter(s => s.playerInventory === false))
+      .sort((a, b) => a.index - b.index).map(decode);
+    const personal = inventory ? z.array(stack).length(37).parse([
+      ...gui.slots!.filter(s => s.playerInventory === true), gui.cursor
+    ]).map(decode) : [];
+    return { slots, personal };
   };
   const read = async (): Promise<State> => {
     const [control, subject, items] = await Promise.all([snapshot(plan.control), snapshot(plan.subject), readServerSlots(server, layout, plan.componentData)]);
@@ -70,21 +79,22 @@ async function replay(config: string, session: string, plan: Plan, directory: st
       if (!plan.componentData && value?.damage !== undefined) components['minecraft:damage'] = String(value.damage);
       return { index, item: value?.item ?? 'minecraft:air', count: value?.count ?? 0, components };
     });
-    return { control, subject, server: authority };
+    return { control: control.slots, subject: subject.slots, server: authority,
+      ...(inventory && { personal: { [plan.control]: control.personal, [plan.subject]: subject.personal } }) };
   };
   const set = async (stack: Plan['expected']) => {
     const lines = z.array(z.string()).parse(await server.call('server.command', { command: replacement(stack) }));
     if (!lines.some(line => line.includes('Replaced a slot'))) throw new Error(`Server rejected slot ${stack.index}: ${lines.join('; ')}`);
   };
-  const touched = new Set(plan.actions.map(a => a.index));
-  async function settle(expected: Slots): Promise<Pick<Trial, 'outcome' | 'state'>> {
+  const touched = new Set(plan.actions.flatMap(a => 'index' in a ? [a.index] : []));
+  async function settle(expected: Slots, initial = false): Promise<Pick<Trial, 'outcome' | 'state'>> {
     const deadline = performance.now() + 8000;
     let previous: State | undefined;
     let stable = 0;
     let since = 0;
     do {
       const state = await read();
-      const outcome = classifyReplay(plan, expected, state);
+      const outcome = classifyReplay(plan, expected, state, initial);
       stable = isDeepStrictEqual(previous, state) ? stable + 1 : 1;
       if (stable === 1) since = performance.now();
       if (outcome !== 'inconclusive' && stable >= 3 &&
@@ -94,17 +104,36 @@ async function replay(config: string, session: string, plan: Plan, directory: st
     } while (performance.now() < deadline);
     return { outcome: 'inconclusive' as const, state: previous };
   }
+  let first = true;
   return async (actions: Actions) => {
-    const { server: current } = await read();
-    for (const i of touched) if (!isDeepStrictEqual(current[i], plan.initial[i])) await set(plan.initial[i]!);
-    const initial = await settle(plan.initial);
+    if (inventory && !first) {
+      // Closing returns carried stacks. Recreate the menus and both players' inventory
+      // before deletion trials, including those that ended mid-drag or after a drop.
+      for (const target of [plan.control, plan.subject]) {
+        const player = await client(target);
+        await player.call('gui.key', { key: 256 });
+        await player.call('wait.until', { condition: 'noScreen' });
+      }
+      await runScenario(setup, undefined, directory, client, () => {});
+    } else if (!inventory) {
+      const { server: current } = await read();
+      for (const i of touched) if (!isDeepStrictEqual(current[i], plan.initial[i])) await set(plan.initial[i]!);
+    }
+    first = false;
+    const initial = await settle(plan.initial, true);
     if (initial.outcome !== 'pass') throw new Error('Cannot restore the recorded initial chest on both clients');
     const expected = plan.initial.slice();
     for (const { id, ...action } of actions) {
-      await set(action);
-      expected[action.index] = action;
+      if ('params' in action) {
+        const player = await client(action.target);
+        await player.call('gui.slot', action.params);
+        await player.call('wait.ticks', { ticks: 2 });
+      } else {
+        await set(action);
+        expected[action.index] = action;
+      }
     }
-    return settle(expected);
+    return settle(inventory?.reference ?? expected);
   };
 }
 
@@ -186,7 +215,7 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
       const minimum = await minimizeConflict(plan.actions.map(a => a.id), async ids => {
         const verdict = await trial('deletion', subset(ids));
         // A partial signature proves this deletion no longer reproduces the whole fault.
-        if (verdict === 'partial') return 'pass';
+        if (verdict === 'partial' || verdict === 'different-state' || (plan.inventory && verdict === 'regressed')) return 'pass';
         return verdict === 'regressed' ? 'inconclusive' : verdict;
       }, 64);
       if (!minimum.minimal) return 'inconclusive';
