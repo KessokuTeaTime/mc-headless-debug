@@ -23,7 +23,7 @@ import { readTargetConfig } from './target.js';
 
 const path = z.string().min(1);
 const inputs = { file: path, timeline: path.optional(), observed: z.boolean().optional() };
-const launch = { ...inputs, jar: path, eulaFile: path, replace: path };
+const launch = { ...inputs, jar: path, eulaFile: path, replace: path, repeats: z.int().min(1).max(30).optional() };
 export const reproSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('plan'), ...inputs }),
   z.strictObject({ action: z.literal('reduce'), ...launch }),
@@ -51,6 +51,20 @@ export function classifyReplay(plan: Plan, expected: Slots, state: State, initia
 }
 
 type Trial = { phase: string; operations: string[]; outcome: ReturnType<typeof classifyReplay>; state: State };
+
+type Verdict = Trial['outcome'];
+
+export function summarizeReplays(outcomes: Verdict[]) {
+  const counts: Partial<Record<Verdict, number>> = {};
+  for (const value of outcomes) counts[value] = (counts[value] ?? 0) + 1;
+  // Never accept a deletion based on a mixture of valid and invalid end states.
+  const outcome: Verdict = counts.inconclusive || !outcomes.length ? 'inconclusive'
+    : counts.regressed ? 'regressed'
+    : counts['different-state'] ? (counts['different-state'] === outcomes.length ? 'different-state' : 'inconclusive')
+    : counts.fail ? 'fail' : counts.partial ? 'partial' : 'pass';
+  const valid = (counts.pass ?? 0) + (counts.partial ?? 0) + (counts.fail ?? 0);
+  return { outcome, counts, attempts: outcomes.length, reproductionRate: valid ? (counts.fail ?? 0) / valid : null } as const;
+}
 
 async function replay(config: string, session: string, plan: Plan, directory: string) {
   const client = async (target: string) => RpcClient.fromEndpoint((await readTargetConfig({ config, session, target })).endpoint);
@@ -157,6 +171,8 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
   const report = join(directory, 'report.json');
   await writeJson(join(directory, 'plan.json'), plan);
   const trials: Trial[] = [];
+  const repeats = request.repeats ?? 1;
+  const batches: (ReturnType<typeof summarizeReplays> & Pick<Trial, 'phase' | 'operations'>)[] = [];
   const sessions: string[] = [];
   let bridge: string | undefined;
   let reduced: Actions | undefined;
@@ -166,6 +182,7 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
       evidence: plan.evidence, subject: plan.subject, control: plan.control, slot: plan.slot, layout: plan.layout,
       componentData: plan.componentData, changedComponents: plan.changedComponents, mismatches: plan.mismatches, flow: plan.flow,
       error, sessions, scenario, original: before.hashes, candidate: after?.hashes, bridge, serverHash,
+      repeats, batches,
       operations: plan.actions.length, retained: reduced?.length, trials: trials.map(({ state, ...trial }) => trial) };
     await writeJson(report, { ...result, trials });
     return result;
@@ -197,10 +214,17 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
         bridge = installed;
       }
       const run = await replay(config, session, plan, directory);
-      const trial = async (phase: string, actions: Actions) => {
-        const result = await run(actions);
-        trials.push({ phase, operations: actions.map(a => a.id), ...result });
-        return result.outcome;
+      const trial = async (phase: string, actions: Actions): Promise<Verdict> => {
+        const operations = actions.map(a => a.id);
+        const outcomes: Verdict[] = [];
+        for (let i = 0; i < repeats; i++) {
+          const result = await run(actions);
+          trials.push({ phase, operations, ...result });
+          outcomes.push(result.outcome);
+        }
+        const summary = summarizeReplays(outcomes);
+        batches.push({ phase, operations, ...summary });
+        return summary.outcome;
       };
       if (candidate) {
         for (const [phase, actions] of [['candidate-minimal', reduced!], ['candidate-full', plan.actions]] as const) {
@@ -242,6 +266,7 @@ export function registerRepro(program: Command) {
       .option('-c, --config <file>', 'subject client project', 'mchd.config.yaml');
     if (action !== 'plan') sub.requiredOption('--jar <file>', 'vanilla dedicated server JAR')
       .requiredOption('--eula-file <file>', 'existing accepted eula.txt')
+      .option('--repeats <n>', 'runs per input, including each deletion (1–30, default 1)', Number)
       .requiredOption('--replace <name>', 'subject-only mod JAR basename');
     if (action === 'verify') sub.requiredOption('--candidate <file>', 'replacement JAR');
     sub.action(async (file, { config, ...args }) => {

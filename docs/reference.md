@@ -480,6 +480,8 @@ Select evidence by supplying at least one of `session`, `experiment` (HUD experi
 
 The default budget allows six launch attempts, one concurrent game, 200 drained JDI events and 30 minutes. Limits apply per inquiry. Time is checked between launches, actions and strategies; in-flight calls and safe shutdown can overrun. Event batches exceeding the allowance stop analysis, not the JVM at the exact event. Reports under `artifacts/inquiries` distinguish observed evidence, writer locations and hypotheses. A nonzero exit requires review.
 
+For intermittent faults add `--repeats 10` to `repro reduce` or `repro verify` (MCP `request.repeats`, 1–30, default 1). Each input, including each deletion, runs that many times with state reset in the same session. `batches` reports counts and `reproductionRate`: complete matches divided by complete, partial and clean runs, or `null` without comparable runs. One complete match suffices to reproduce among comparable runs. Both candidate batches must be entirely clean to verify. This is an observed frequency, not proof of a fix or independent sampling.
+
 ## Replay player gestures
 
 Use an open storage menu in a disposable session. `mchd observe --inventory` reports the carried stack in `gui.cursor`. Use menu indices from `gui.slots`, not screen coordinates or inventory NBT IDs.

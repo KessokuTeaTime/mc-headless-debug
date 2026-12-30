@@ -3,12 +3,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { it, expect } from 'vitest';
-import { classifyReplay, repro } from './repro.js';
+import { classifyReplay, repro, reproSchema, summarizeReplays } from './repro.js';
 import { chestScenario, extractRepro, parseReplacement, replacement, restoreStack } from './repro-plan.js';
 import { componentData } from './component-data.js';
 import { parseItems } from './container-authority.js';
 import { containerLayout } from './container-layout.js';
 import { gesture, gestureHistory } from './gestures.js';
+
+it('counts complete signatures without treating intermittent or partial candidate faults as clean', () => {
+  expect(summarizeReplays(['pass', 'fail', 'partial', 'pass'])).toMatchObject({
+    outcome: 'fail', reproductionRate: 0.25, counts: { pass: 2, partial: 1, fail: 1 }
+  });
+  expect(summarizeReplays(['partial', 'pass']).outcome).toBe('partial');
+  expect(summarizeReplays(['pass', 'pass']).outcome).toBe('pass');
+  expect(summarizeReplays(['different-state', 'fail']).outcome).toBe('inconclusive');
+  expect(summarizeReplays(['inconclusive', 'pass']).outcome).toBe('inconclusive');
+  expect(summarizeReplays(['regressed', 'fail']).outcome).toBe('regressed');
+  expect(summarizeReplays(['different-state']).reproductionRate).toBeNull();
+  const input = { action: 'reduce', file: 'watch', jar: 'server', eulaFile: 'eula', replace: 'mod' };
+  for (const repeats of [0, 1.5, 31]) expect(reproSchema.safeParse({ ...input, repeats }).success).toBe(false);
+  for (const repeats of [1, 30]) expect(reproSchema.safeParse({ ...input, repeats }).success).toBe(true);
+});
 
 const stack = (count: number, index = 0) => ({ index, item: count ? 'minecraft:diamond' : 'minecraft:air', count, components: {} });
 const chest = (count: number) => Array.from({ length: 27 }, (_, i) => stack(i ? 0 : count, i));
