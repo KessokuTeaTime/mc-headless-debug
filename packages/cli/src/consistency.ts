@@ -12,7 +12,7 @@ const targets = z
   .refine((ids) => new Set(ids).size === ids.length, 'Targets must be distinct');
 const base = { targets, timeoutMs: z.int().nonnegative().max(60000).default(0) };
 export const consistencySchema = z.discriminatedUnion('kind', [
-  z.strictObject({ ...base, kind: z.literal('container'), components: containerOptions.shape.components, serverBlock: containerOptions.shape.serverBlock }),
+  z.strictObject({ ...containerOptions.shape, ...base, kind: z.literal('container') }),
   z.strictObject({ ...base, kind: z.literal('inventory') }),
   z.strictObject({ ...base, kind: z.literal('players') }),
   z.strictObject({
@@ -84,7 +84,7 @@ export async function consistency(options: TargetOptions, input: z.input<typeof 
   if (!options.session) throw new Error('Consistency requires a session');
   const spec = consistencySchema.parse(input);
   if (spec.kind === 'container') {
-    return compareContainers({ ...options, serverBlock: spec.serverBlock, components: spec.components, timeoutMs: spec.timeoutMs }, spec.targets);
+    return compareContainers({ ...options, ...spec }, spec.targets);
   }
   const clients = await Promise.all(
     spec.targets.map(async target => RpcClient.fromEndpoint((await readTargetConfig({ ...options, target })).endpoint)),

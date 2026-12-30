@@ -157,7 +157,7 @@ final class BridgeRuntime {
 			if (observation.result.isCancelled()) continue;
 			try {
 				JsonObject result = new JsonObject();
-				result.add("gui", this.inspectGui(minecraft, observation.components, observation.traceSlot));
+				result.add("gui", this.inspectGui(minecraft, observation.components, observation.componentData, observation.traceSlot));
 				result.add("input", this.inputState(minecraft));
 				result.add("lifecycle", this.lifecycle(minecraft));
 				result.add("crosshair", FrameTarget.inspect(minecraft));
@@ -277,7 +277,7 @@ final class BridgeRuntime {
 			case "entity.spawn" -> this.spawnEntity(minecraft, call);
 			case "entity.configure" -> this.configureEntity(minecraft, call);
 			case "entity.remove" -> this.removeEntity(minecraft, call);
-			case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft, false, -1));
+			case "gui.inspect" -> call.result.complete(this.inspectGui(minecraft, false, false, -1));
 			case "gui.trace" -> GuiTrace.request(call.params, call.result);
 			case "gui.observe" -> this.observeGui(call);
 			case "gui.open" -> call.result.complete(this.openGui(minecraft, call.params));
@@ -1113,7 +1113,7 @@ final class BridgeRuntime {
 		);
 	}
 
-	private JsonObject inspectGui(Minecraft minecraft, boolean components, int traceSlot) {
+	private JsonObject inspectGui(Minecraft minecraft, boolean components, boolean componentData, int traceSlot) {
 		JsonObject result = new JsonObject();
 		Screen screen = MinecraftAccess.screen(minecraft);
 		var overlay = MinecraftAccess.overlay(minecraft);
@@ -1200,7 +1200,8 @@ final class BridgeRuntime {
 				value.addProperty("active", slot.isActive());
 				boolean personal = minecraft.player != null && slot.container == minecraft.player.getInventory();
 				value.addProperty("playerInventory", personal);
-				if (components && !personal) value.add("components", SlotComponents.fingerprints(minecraft, stack));
+				if ((components || componentData) && !personal) value.add("components", SlotComponents.fingerprints(minecraft, stack));
+				if (componentData && !personal) value.addProperty("componentData", SlotComponents.componentData(minecraft, stack));
 				if (index == traceSlot && !personal) SlotComponents.capture(result, stack);
 				value.addProperty("hovered", slot == hoveredSlot);
 				value.addProperty("ref", this.reference(
@@ -1323,7 +1324,7 @@ final class BridgeRuntime {
 			validateScreenshotName(screenshotName);
 		}
 		this.observations.add(new Observation(screenshotName, optionalBoolean(call.params, "components", false),
-				optionalInt(call.params, "traceSlot", -1), call.result));
+				optionalBoolean(call.params, "componentData", false), optionalInt(call.params, "traceSlot", -1), call.result));
 	}
 
 	private JsonObject keyGui(Minecraft minecraft, JsonObject params) {
@@ -1773,6 +1774,7 @@ final class BridgeRuntime {
 	private record Observation(
 			@Nullable String screenshotName,
 			boolean components,
+			boolean componentData,
 			int traceSlot,
 			CompletableFuture<JsonElement> result
 	) {

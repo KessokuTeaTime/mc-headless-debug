@@ -3,8 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { it, expect } from 'vitest';
-import { classifyReplay } from './repro.js';
-import { chestScenario, extractRepro, parseReplacement } from './repro-plan.js';
+import { classifyReplay, repro } from './repro.js';
+import { chestScenario, extractRepro, parseReplacement, replacement, restoreStack } from './repro-plan.js';
+import { componentData } from './component-data.js';
+import { parseItems } from './container-authority.js';
+import { containerLayout } from './container-layout.js';
 
 const stack = (count: number, index = 0) => ({ index, item: count ? 'minecraft:diamond' : 'minecraft:air', count, components: {} });
 const chest = (count: number) => Array.from({ length: 27 }, (_, i) => stack(i ? 0 : count, i));
@@ -42,6 +45,7 @@ it('rejects transient discrepancies, lost writes and mismatched object identitie
 
 it('reconstructs a targeted assertion and checks the entire chest, not just the repaired count', async () => {
   const p = await plan();
+  expect(p.evidence.kind).toBe('direct-write');
   const scenario = chestScenario(p, p.actions);
   expect(scenario.steps.at(-1)).toMatchObject({ target: 'b', assert: { where: { index: 0, count: 13 } } });
   const clean = { control: chest(13), server: chest(13), subject: chest(13) };
@@ -52,10 +56,125 @@ it('reconstructs a targeted assertion and checks the entire chest, not just the 
   expect(classifyReplay(p, chest(13), clean)).toBe('regressed');
 });
 
+function observation(n: number) {
+  const frame = sample(n, n > 1);
+  return { ...frame, elapsedMs: n * 500, clocks: { a: { tick: n }, b: { tick: n } },
+    server: { ...frame.server, block: [1, 2, 3] } };
+}
+
+async function observed(frames: object[], options: { traced?: boolean; strict?: boolean; late?: boolean } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'observed-'));
+  try {
+    const file = join(dir, 'watch.ndjson'), timeline = join(dir, 'server.ndjson');
+    const header = { ...start, targets: ['b', 'a'], settings: { serverBlock: [1, 2, 3], components: true } };
+    await writeFile(file, [options.traced ? start : header, ...frames,
+      { event: 'end', reason: 'duration', samples: frames.length }].map(row => JSON.stringify(row)).join('\n'));
+    await writeFile(timeline, (options.late ? [1.5, 2.5] : [1.5]).map(n => JSON.stringify({
+      session: 'case', id: randomUUID(), target: 'server', method: 'server.command', status: 'ok', recordedAt: time(n),
+      params: { command: 'item replace block 1 2 3 container.0 with diamond 13' }
+    })).join('\n'));
+    return await repro('unused', { action: 'plan', file, timeline, observed: !options.strict });
+  } finally { await rm(dir, { recursive: true }); }
+}
+
+it('infers the subject from authority, not argument order, without claiming a writer', async () => {
+  const frames = [1, 2, 3, 4].map(observation);
+  await expect(observed(frames)).resolves.toMatchObject({ subject: 'b', control: 'a', slot: 0, hits: [],
+    expected: stack(13), actual: stack(14), evidence: { kind: 'observed', samples: 3, durationMs: 1000 } });
+  await expect(observed(frames, { strict: true })).rejects.toThrow();
+  await expect(observed(frames, { traced: true })).rejects.toThrow();
+  await expect(observed(frames, { late: true })).rejects.toThrow('confirmation window');
+});
+
+it('rejects recovered, brief, ambiguous, stalled and incomplete observations', async () => {
+  const frames = [1, 2, 3, 4].map(observation);
+  await expect(observed(frames.slice(0, 3))).rejects.toThrow('persistent');
+  const recovered = observation(5);
+  recovered.slots.b = chest(13);
+  recovered.equal = true;
+  recovered.server.differences = [];
+  await expect(observed([...frames, recovered])).rejects.toThrow('persistent');
+  const extraSlot = observation(4), both = observation(4), moved = observation(4);
+  extraSlot.slots.b[1] = stack(1, 1);
+  both.server.differences[0]!.mismatched.push({ target: 'a' });
+  moved.server.block[0] = 9;
+  for (const last of [extraSlot, both, moved, { ...observation(4), elapsedMs: 1999 }, observation(5)]) {
+    await expect(observed([...frames.slice(0, 3), last])).rejects.toThrow();
+  }
+  for (const f of frames) f.clocks.b.tick = 1;
+  await expect(observed(frames)).rejects.toThrow('advancing');
+});
+
+it('keeps a loss in a second slot in the signature and rejects mixed client attribution', async () => {
+  const frames = [1, 2, 3, 4].map(observation);
+  for (const frame of frames) {
+    frame.slots.a[3] = stack(2, 3);
+    if (frame.sample === 1) frame.slots.b[3] = stack(2, 3);
+    else frame.server.differences.push({ index: 3, expected: stack(2, 3), mismatched: [{ target: 'b' }] });
+  }
+  const p = await observed(frames);
+  if (!('initial' in p)) throw new Error('Missing plan');
+  expect(p.mismatches.map(m => m.slot)).toEqual([0, 3]);
+  expect(p.flow.difference.itemNet).toEqual({ 'minecraft:diamond': -1 });
+  const server = frames[1]!.slots.a;
+  const subject = frames[1]!.slots.b.slice();
+  const state = { server, control: server, subject };
+  expect(classifyReplay(p, server, state)).toBe('fail');
+  subject[3] = stack(2, 3);
+  expect(classifyReplay(p, server, state)).toBe('partial');
+  subject[4] = stack(1, 4);
+  expect(classifyReplay(p, server, state)).toBe('regressed');
+  for (const frame of frames.slice(1)) frame.server.differences[1]!.mismatched[0]!.target = 'a';
+  await expect(observed(frames)).rejects.toThrow('persistent');
+});
+
+it('rebuilds a typed patch without routing long integers or nested arrays through JS numbers', () => {
+  const patch = `{"minecraft:custom_name":'"Blade, [A]"',"minecraft:custom_data":{serial:9007199254740993L,flags:[I;2,1]},"!minecraft:repair_cost":{},"minecraft:container":[{slot:0,item:{id:"minecraft:stone",count:3}}]}`;
+  const items = `[{Slot:1b,id:"minecraft:shulker_box",count:1,components:${patch}}]`;
+  expect(parseItems(items).get(1)).toEqual({ item: 'minecraft:shulker_box', count: 1 });
+  const data = componentData(parseItems(items, true).get(1)!.componentData!);
+  expect(data['minecraft:custom_data']).toBe('{"flags":[I;2,1],"serial":9007199254740993L}');
+  const value = { index: 1, item: 'minecraft:shulker_box', count: 1, components: data };
+  expect(replacement(value)).toContain('!minecraft:repair_cost');
+  expect(parseReplacement(replacement(value), containerLayout({ serverBlock: [0,65,0] }), true)).toEqual(value);
+  expect(componentData('[damage=7]')).toEqual(componentData('{"minecraft:damage":7}'));
+});
+
+it('rejects duplicate, incomplete, unbounded or untrusted patches and missing raw values', () => {
+  for (const bad of ['[damage=2,minecraft:damage=4]', '[!damage,damage=2]', '[!damage=4]',
+    '[damage=2] 1 run stop', '[damage=3]\nstop', '[custom_data={x:[1,2}]', '[custom_data={x:2,x:3}]',
+    '[custom_data=' + '['.repeat(65) + '1' + ']'.repeat(65) + ']', '[custom_name="' + 'x'.repeat(32768) + '"]']) {
+    expect(() => parseReplacement(`item replace block 1 2 3 container.1 with stone${bad}`, containerLayout(start.settings), true)).toThrow();
+  }
+  const hashed = { ...stack(1), components: { 'minecraft:damage': 'a'.repeat(64) } };
+  expect(() => restoreStack(hashed, false)).toThrow('hashed');
+  expect(() => restoreStack(hashed, true)).toThrow('Missing');
+  expect(() => restoreStack({ ...hashed, componentData: '{}' }, true)).toThrow('hashed');
+});
+
+it('distinguishes equal counts with different damage and exports both component assertions', async () => {
+  const p = await plan();
+  p.componentData = true;
+  p.fingerprints = { 'minecraft:damage': 'a'.repeat(64) };
+  p.expected = { ...stack(1), item: 'minecraft:diamond_sword', components: componentData('[damage=7]') };
+  p.actual = { ...p.expected, components: componentData('[damage=9]') };
+  p.mismatches = [{ slot: 0, expected: p.expected, actual: p.actual, fingerprints: p.fingerprints, changedComponents: ['minecraft:damage'] }];
+  const expected = chest(0);
+  expected[0] = p.expected;
+  const subject = expected.slice();
+  subject[0] = p.actual;
+  expect(classifyReplay(p, expected, { server: expected, control: expected, subject })).toBe('fail');
+  subject[0] = { ...p.expected, components: {} };
+  expect(classifyReplay(p, expected, { server: expected, control: expected, subject })).toBe('regressed');
+  expect(chestScenario(p, p.actions).steps.slice(-2)).toMatchObject(['a', 'b'].map(target => ({
+    target, call: 'gui.observe', assert: { path: 'gui.slots.0.components', equals: p.fingerprints }
+  })));
+});
+
 it('never replays arbitrary commands, other containers or unsupported item data', () => {
   const prefix = 'item replace block 1 2 3 container.';
   for (const command of ['stop', 'item replace block 1 2 4 container.0 with stone', prefix + '27 with stone',
     prefix + '0 with stone 1\nstop', prefix + '0 with diamond_sword[damage=4]']) {
-    expect(() => parseReplacement(command, [1, 2, 3])).toThrow();
+    expect(() => parseReplacement(command, containerLayout(start.settings))).toThrow();
   }
 });

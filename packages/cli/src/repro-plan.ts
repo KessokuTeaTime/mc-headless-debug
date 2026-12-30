@@ -4,23 +4,37 @@ import { dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { scenarioSchema, scenarioTargetSchema } from '@mc-headless-debug/protocol';
 import { z } from 'zod';
+import { componentArgument, componentData } from './component-data.js';
+import { slotFlow } from './slot-flow.js';
+import { containerLayout, containerType, position, readCommands, type Layout } from './container-layout.js';
 
-const index = z.int().min(0).max(26);
+const index = z.int().min(0).max(53);
 const item = z.string().regex(/^[a-z0-9_.-]+:[a-z0-9_./-]+$/);
-const stack = z.object({ index, item, count: z.int().min(0).max(64),
-  components: z.record(z.string(), z.string()).refine(value => !Object.keys(value).length, 'Cannot replay hashed components') });
-const chest = z.array(stack).length(27).refine(rows => rows.every((row, i) => row.index === i &&
-  (row.item === 'minecraft:air') === (row.count === 0)), 'Expected an ordered single chest of plain stacks');
+const stack = z.object({ index, item, count: z.int().min(0).max(64), components: z.record(z.string(), z.string()) });
+const captured = stack.extend({ components: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/)), componentData: z.string().optional() });
+
+export function restoreStack(value: z.infer<typeof captured>, raw: boolean) {
+  if (raw !== (value.componentData !== undefined)) throw new Error('Missing or unexpected component data');
+  const components = componentData(value.componentData ?? '{}');
+  if (!isDeepStrictEqual(Object.keys(components).sort(), Object.keys(value.components).sort())) {
+    throw new Error('Cannot replay hashed components without matching --component-data');
+  }
+  if (!value.count && Object.keys(components).length) throw new Error('Empty stack cannot have components');
+  return { index: value.index, item: value.item, count: value.count, components };
+}
+const chest = z.array(captured).max(54).refine(rows => rows.every((row, i) => row.index === i &&
+  (row.item === 'minecraft:air') === (row.count === 0)), 'Expected ordered shared slots');
 const player = z.string().regex(/^[a-zA-Z0-9_]{1,16}$/).refine(name => name.toLowerCase() !== 'server');
+const settings = z.object({ components: z.literal(true), componentData: z.boolean().default(false), serverBlock: position,
+  secondBlock: position.optional(), containerType: containerType.default('chest') });
 const header = z.object({
   event: z.literal('start'), session: scenarioTargetSchema, targets: z.tuple([player, player]),
-  settings: z.object({ components: z.literal(true), traceTarget: player, traceSlot: index,
-    serverBlock: z.tuple([z.int32(), z.int32(), z.int32()]) })
+  settings: settings.extend({ traceTarget: player, traceSlot: index })
 });
 const timestamp = z.iso.datetime();
 const sample = z.object({ sample: z.int().positive(), recordedAt: timestamp, equal: z.boolean(),
   slots: z.record(z.string(), chest), server: z.object({ differences: z.array(z.object({
-    index, expected: z.object({ item, count: z.int() }), mismatched: z.array(z.object({ target: player }))
+    index, expected: z.object({ item, count: z.int(), componentData: z.string().optional() }), mismatched: z.array(z.object({ target: player }))
   })) }) });
 const rawWrite = z.object({ object: z.string(), before: z.string(), after: z.string() });
 const writer = z.object({ id: z.string(), object: z.string(), field: z.string(),
@@ -36,18 +50,105 @@ async function* rows(file: string) {
   } finally { input.destroy(); }
 }
 
-// Only replay structured plain-stack writes. Never execute command text from a log.
-export function parseReplacement(command: string, block: number[]) {
-  const match = /^item replace block (-?\d+) (-?\d+) (-?\d+) container\.(\d+) with ([a-z0-9_.:/-]+)(?: (\d+))?$/.exec(command);
-  if (!match || match[0] !== command || !block.every((n, i) => n === Number(match[i + 1]))) {
-    throw new Error('Expected a plain item replacement at the watched chest');
+// Reconstruct a command from parsed values; never execute recorded command text.
+export function parseReplacement(command: string, layout: Layout, raw = false) {
+  const match = /^item replace block (-?\d+) (-?\d+) (-?\d+) container\.(\d+) with ([a-z0-9_.:/-]+)(\[.*\])?(?: (\d+))?$/.exec(command);
+  const half = match ? layout.blocks.findIndex(block => block.every((n, i) => n === Number(match[i + 1]))) : -1;
+  if (!match || match[0] !== command || half < 0 || Number(match[4]) >= Math.min(layout.size, 27)) {
+    throw new Error('Expected an item replacement at the watched chest');
   }
   const name = match[5]!.includes(':') ? match[5]! : `minecraft:${match[5]}`;
-  return stack.parse({ index: Number(match[4]), item: name, components: {},
-    count: name === 'minecraft:air' ? 0 : z.int().min(1).max(64).parse(Number(match[6] ?? 1)) });
+  if (match[6] && (!raw || name === 'minecraft:air')) throw new Error('Expected a component-data capture with a nonempty item');
+  return stack.parse({ index: half * 27 + Number(match[4]), item: name, components: match[6] ? componentData(match[6]) : {},
+    count: name === 'minecraft:air' ? 0 : z.int().min(1).max(64).parse(Number(match[7] ?? 1)) });
 }
 
-export async function extractRepro(file: string, timeline = resolve(dirname(file), '../server/timeline.ndjson')) {
+const observedHeader = header.extend({ settings: settings.extend({ traceTarget: z.never().optional(), traceSlot: z.never().optional() }) });
+const observedSample = sample.extend({
+  elapsedMs: z.int().nonnegative(), clocks: z.record(z.string(), z.object({ tick: z.int().nonnegative() })),
+  server: sample.shape.server.extend({ block: position, secondBlock: position.optional(), containerType: containerType.default('chest') })
+});
+
+// Require the same healthy reference client on every divergent slot. A delta
+// absent from the server comparison cannot be assigned to either client.
+function observedSubject(current: z.infer<typeof observedSample>, targets: [string, string], raw: boolean) {
+  const differences = current.server.differences;
+  const subject = differences[0]?.mismatched[0]?.target;
+  if (!subject || !targets.includes(subject) || current.equal) return;
+  const control = subject === targets[0] ? targets[1] : targets[0];
+  const reference = current.slots[control]!;
+  const suspect = current.slots[subject]!;
+  const seen = new Set<number>();
+  for (const { index, expected, mismatched } of differences) {
+    if (seen.has(index) || mismatched.length !== 1 || mismatched[0]!.target !== subject) return;
+    seen.add(index);
+    const good = reference[index], bad = suspect[index];
+    if (!good || !bad || good.item !== expected.item || good.count !== expected.count) return;
+    const stack = restoreStack(good, raw);
+    if (raw && !isDeepStrictEqual(stack.components, componentData(expected.componentData ?? '{}'))) return;
+    if (isDeepStrictEqual(stack, restoreStack(bad, raw))) return;
+  }
+  if (reference.some((s, i) => !seen.has(i) && !isDeepStrictEqual(s, suspect[i]))) return;
+  return subject;
+}
+
+// Without a field probe, require one unambiguous failure that persists through the end of the recording.
+async function observedCapture(file: string) {
+  let start: z.infer<typeof observedHeader> | undefined;
+  let initial: z.infer<typeof observedSample> | undefined;
+  let failure: z.infer<typeof observedSample> | undefined;
+  let last: z.infer<typeof observedSample> | undefined;
+  let size = 0;
+  let complete = false;
+  for await (const row of rows(file)) {
+    if (!start) {
+      start = observedHeader.parse(row);
+      size = containerLayout(start.settings).size;
+      if (start.targets[0].toLowerCase() === start.targets[1].toLowerCase()) throw new Error('Expected two distinct players');
+      continue;
+    }
+    if (complete) throw new Error('Unexpected data after watch end');
+    if (row.event === 'end') {
+      z.object({ reason: z.literal('duration'), samples: z.literal(last?.sample ?? 0), trace: z.never().optional() }).parse(row);
+      complete = true;
+      continue;
+    }
+    if (row.event === 'mismatch' || row.event === 'recovery') continue;
+    if (row.event !== 'sample') throw new Error('Expected an untraced watch without errors');
+    const current = observedSample.parse(row);
+    const [a, b] = start.targets;
+    if (current.sample !== (last?.sample ?? 0) + 1 || (last && (current.elapsedMs <= last.elapsedMs || current.recordedAt < last.recordedAt)) ||
+        !isDeepStrictEqual(current.server.block, start.settings.serverBlock) || current.server.containerType !== start.settings.containerType ||
+        !isDeepStrictEqual(current.server.secondBlock, start.settings.secondBlock)) throw new Error('Inconsistent watch samples or server block');
+    for (const target of start.targets) {
+      if (current.slots[target]?.length !== size || !Object.hasOwn(current.clocks, target) ||
+          (last && current.clocks[target]!.tick < last.clocks[target]!.tick)) throw new Error(`Missing snapshot or invalid clock for ${target}`);
+    }
+    last = current;
+    if (!initial) {
+      if (!current.equal || current.server.differences.length || !isDeepStrictEqual(current.slots[a], current.slots[b])) {
+        throw new Error('Begin monitoring with a synchronized chest');
+      }
+      initial = current;
+      continue;
+    }
+    if (failure && isDeepStrictEqual(failure.slots, current.slots) && isDeepStrictEqual(failure.server, current.server) && !current.equal) continue;
+    failure = undefined;
+    if (observedSubject(current, start.targets, start.settings.componentData)) failure = current;
+  }
+  if (!complete || !start || !initial || !failure || !last || last.sample - failure.sample < 2 || last.elapsedMs - failure.elapsedMs < 1000) {
+    throw new Error('Need persistent slot differences on one client across three final samples and at least one second');
+  }
+  for (const target of start.targets) {
+    if (last.clocks[target]!.tick <= failure.clocks[target]!.tick) throw new Error('Need advancing client ticks during confirmation');
+  }
+  const diff = failure.server.differences.reduce((a, b) => a.index < b.index ? a : b);
+  const subject = diff.mismatched[0]!.target;
+  const evidence = { kind: 'observed' as const, samples: last.sample - failure.sample + 1, durationMs: last.elapsedMs - failure.elapsedMs };
+  return { start, initial, failure, subject, slot: diff.index, hits: [], evidence, through: last.recordedAt };
+}
+
+async function tracedCapture(file: string) {
   let start: z.infer<typeof header> | undefined;
   let initial: z.infer<typeof sample> | undefined;
   let failure: z.infer<typeof sample> | undefined;
@@ -109,52 +210,83 @@ export async function extractRepro(file: string, timeline = resolve(dirname(file
     }
   }
   if (!start || !initial || !failure || !confirmed || !complete || !hits.length) throw new Error('Need a complete capture with a sustained count mismatch and a direct writer');
-  const { traceTarget: subject, traceSlot: slot, serverBlock: block } = start.settings;
+  return { start, initial, failure, subject: start.settings.traceTarget, slot: start.settings.traceSlot, hits,
+    evidence: { kind: 'direct-write' as const }, through: failure.recordedAt };
+}
+
+export async function extractRepro(file: string, timeline = resolve(dirname(file), '../server/timeline.ndjson'), observed = false) {
+  const { start, initial, failure, subject, slot, hits, evidence, through } = await (observed ? observedCapture(file) : tracedCapture(file));
+  const block = start.settings.serverBlock;
+  const layout = containerLayout(start.settings);
+  const reads = new Set(readCommands(layout));
+  for (const frame of [initial, failure]) {
+    if (start.targets.some(target => frame.slots[target]?.length !== layout.size)) throw new Error('Container size changed');
+  }
+  const raw = start.settings.componentData;
   const control = start.targets.find(t => t !== subject)!;
   const actions: (z.infer<typeof stack> & { id: string })[] = [];
   for await (const row of rows(timeline)) {
     if (row.session !== start.session || row.target !== 'server' || row.method !== 'server.command') continue;
     const time = timestamp.parse(row.recordedAt);
-    if (time <= initial.recordedAt || time > failure.recordedAt) continue;
+    if (time <= initial.recordedAt || time > through) continue;
     const { command } = z.object({ command: z.string() }).parse(row.params);
-    if (command === `data get block ${block.join(' ')} Items`) continue;
+    if (reads.has(command)) continue;
+    if (time > failure.recordedAt) throw new Error('Server operation during confirmation window');
     if (row.status !== 'ok') throw new Error('Failed server operation in recording');
     const id = z.uuid().parse(row.id);
     if (actions.some(a => a.id === id)) throw new Error('Duplicate server operation');
-    actions.push({ ...parseReplacement(command, block), id });
+    actions.push({ ...parseReplacement(command, layout, raw), id });
     if (actions.length > 16) throw new Error('Capture at most 16 server writes per reduction');
   }
-  const original = initial.slots[control]!;
-  const expected = failure.slots[control]![slot]!;
-  const actual = failure.slots[subject]![slot]!;
+  const original = initial.slots[control]!.map(s => restoreStack(s, raw));
+  const reference = failure.slots[control]!.map(s => restoreStack(s, raw));
+  const divergent = failure.slots[subject]!.map(s => restoreStack(s, raw));
   const replay = original.slice();
   for (const { id, ...action } of actions) replay[action.index] = action;
-  if (!actions.length || !isDeepStrictEqual(replay, failure.slots[control]) || isDeepStrictEqual(original[slot], expected)) {
+  if (!actions.length || !isDeepStrictEqual(replay, reference) || isDeepStrictEqual(original, reference)) {
     throw new Error('Server writes do not explain the recorded control state');
   }
-  return { subject, control, slot, initial: original, expected, actual, actions, hits, sample: failure.sample, block };
+  const mismatches = reference.flatMap((expected, index) => {
+    const actual = divergent[index]!;
+    if (isDeepStrictEqual(expected, actual)) return [];
+    const changedComponents = [...new Set([...Object.keys(expected.components), ...Object.keys(actual.components)])]
+      .filter(key => expected.components[key] !== actual.components[key]).sort();
+    return [{ slot: index, expected, actual, changedComponents,
+      fingerprints: raw ? failure.slots[control]![index]!.components : undefined }];
+  });
+  const primary = mismatches.find(m => m.slot === slot);
+  if (!primary || (!observed && mismatches.length !== 1)) throw new Error('Direct evidence must isolate the traced slot');
+  return { subject, control, initial: original, actions, hits, evidence, sample: failure.sample, block, layout,
+    componentData: raw, ...primary, mismatches, flow: { control: slotFlow(original, reference),
+      subject: slotFlow(original, divergent), difference: slotFlow(reference, divergent) } };
 }
 
 export type Plan = Awaited<ReturnType<typeof extractRepro>>;
 export type Actions = Plan['actions'];
 export function replacement(value: Plan['expected']) {
-  return `item replace block 0 65 0 container.${value.index} with ${value.item}${value.count ? ` ${value.count}` : ''}`;
+  return `item replace block ${Math.floor(value.index / 27)} 65 0 container.${value.index % 27} with ${value.item}${componentArgument(value.components)}${value.count ? ` ${value.count}` : ''}`;
 }
 
 export function chestScenario(plan: Plan, actions?: Actions) {
   const players = [plan.control, plan.subject];
   const server = (command: string) => ({ target: 'server', call: 'server.command', with: { command } });
   const wait = (ticks: number) => ({ parallel: players.map(target => ({ target, call: 'wait.ticks', with: { ticks } })) });
-  const checks = players.map(target => ({ target, call: 'gui.inspect', assert: {
-    path: 'slots', where: { index: plan.slot, item: plan.expected.item, count: plan.expected.count }, equals: 1
-  } }));
-  return scenarioSchema.parse({ schemaVersion: 1, name: 'Reproduce shared chest count', steps: [
+  const checks = plan.mismatches.flatMap(({ slot, expected }) => players.map(target => ({ target, call: 'gui.inspect', assert: {
+    path: 'slots', where: { index: slot, item: expected.item, count: expected.count }, equals: 1
+  } })));
+  const patches = plan.componentData ? plan.mismatches.flatMap(({ slot, fingerprints }) => players.map(target => ({
+    target, call: 'gui.observe', with: { components: true }, assert: { path: `gui.slots.${slot}.components`, equals: fingerprints }
+  }))) : [];
+  const setup = plan.layout.size === 54 ? [server('setblock 1 65 0 air'),
+    server('setblock 0 65 0 chest[facing=south,type=right]'), server('setblock 1 65 0 chest[facing=south,type=left]')]
+    : [server(`setblock 0 65 0 ${plan.layout.type}`)];
+  return scenarioSchema.parse({ schemaVersion: 1, name: 'Reproduce shared container state', steps: [
     { barrier: { targets: players, condition: 'worldReady' } },
     server(`tp ${plan.control} 0 -59 0`), server(`tp ${plan.subject} 0 -59 4`), wait(15),
-    server('forceload add 0 0'), server('fill -3 64 -3 3 64 3 stone'), server('setblock 0 65 0 air'), server('setblock 0 65 0 chest'),
+    server('forceload add 0 0'), server('fill -3 64 -3 3 64 3 stone'), server('setblock 0 65 0 air'), ...setup,
     ...plan.initial.filter(s => s.count).map(s => server(replacement(s))),
     server(`tp ${plan.control} 0.5 65 2.5 180 30`), server(`tp ${plan.subject} 2.5 65 0.5 90 30`), wait(15),
     { parallel: players.map(target => ({ target, call: 'player.useBlock', with: { x: 0, y: 65, z: 0 } })) }, wait(10),
-    ...(actions ? [...actions.map(action => server(replacement(action))), wait(15), ...checks] : [])
+    ...(actions ? [...actions.map(action => server(replacement(action))), wait(15), ...checks, ...patches] : [])
   ] });
 }

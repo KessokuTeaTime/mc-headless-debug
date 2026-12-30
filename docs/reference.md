@@ -319,7 +319,18 @@ Use `components: true` and `timeoutMs` in `minecraft_compare` or a suite step su
 
 Run `watch container` in a parallel process while both screens stay open. `--duration-ms` defaults to 30000 (max 300000); `--interval-ms` adds 250 ms between samples by default (100–10000). `--stop-on` accepts `duration` (default), `mismatch` or `recovery` (first equal sample after a mismatch). `minecraft_watch_container` accepts the same settings in camelCase. The first client's artifacts contain a unique NDJSON stream with each sampled state and client clocks. The first mismatch includes recent session timeline references and subsequent screenshots or capture errors. Server observations use host time, not server ticks. RPC and screenshot time may exceed the window; short changes between samples can be missed.
 
-`--server-block x,y,z` (`serverBlock: [x,y,z]` in MCP and suites) reads `Items` from the dedicated target named `server` in the overworld after each client sample. Use a loaded single chest or barrel with matching GUI and NBT indices, not a double chest. Requires English vanilla console output. `server.differences` lists each mismatching client against server IDs, counts and, with `--components`, persistent damage only. Other components remain client-to-client comparisons. The server sample is later, not atomic; a mismatch alone cannot prove lag.
+`--server-block x,y,z` reads `Items` from the dedicated target named `server` in the overworld after each client sample. Use loaded blocks and English vanilla console output. `server.differences` compares IDs, counts and, with `--components`, persistent damage. `watch container --component-data` compares the full persistent patch against the server. The server sample is later, not atomic; a mismatch alone cannot prove lag.
+
+For a single block use `--container-type chest` (default), `barrel`, `shulker_box`, `hopper`, `dispenser` or `dropper`. Choose the actual type: matching slot counts cannot distinguish a barrel from a chest. Replay restores contents, not redstone, automation, facing or connected inventories. Keep automation inactive.
+
+```sh
+mchd watch container alice bob --session coop --components \
+  --server-block 0,65,0 --second-block 1,65,0 --duration-ms 30000
+```
+
+A vanilla double chest uses GUI order: the `type=right` block supplies indices 0–26 and its `type=left` partner supplies 27–53. The example faces south. The server checks both block states and reads the halves sequentially. MCP and YAML use `serverBlock`, `secondBlock` (coordinate arrays) and `containerType`.
+
+`compare` reports `flow` from the first client to each other client when slots differ. Watch samples add `sincePrevious` for clients whose shared contents changed. `itemNet` is the signed quantity change per item; `conserved` checks each item and, when enabled, its component identity. `sources` and `destinations` describe observed decreases and increases, not proven transfers. The cursor, personal inventory and world drops are outside this accounting.
 
 In YAML, `target` overrides the CLI default, `parallel` dispatches concurrent calls, `barrier` waits for each target's condition, and `assert: {path: length, equals: 2}` checks a call's result. Concurrent dispatch does not guarantee same-tick execution. The optional `.github/scripts/multiplayer-smoke.mjs <config> <session>` requires a running test server named `server` and modifies its world.
 
@@ -468,9 +479,35 @@ Select evidence by supplying at least one of `session`, `experiment` (HUD experi
 
 The default budget allows six launch attempts, one concurrent game, 200 drained JDI events and 30 minutes. Limits apply per inquiry. Time is checked between launches, actions and strategies; in-flight calls and safe shutdown can overrun. Event batches exceeding the allowance stop analysis, not the JVM at the exact event. Reports under `artifacts/inquiries` distinguish observed evidence, writer locations and hypotheses. A nonzero exit requires review.
 
+## Replay a component difference
+
+```sh
+mchd watch container alice bob --session coop --component-data --server-block 0,65,0 --duration-ms 30000
+mchd repro plan "$WATCH" --observed
+mchd repro verify "$WATCH" --observed -c bob.yaml --jar server.jar --eula-file ./eula.txt \
+  --replace writer.jar --candidate ./fixed.jar
+```
+
+Set `WATCH` to the returned evidence path. `--component-data` (MCP `componentData: true`) implies `--components` and saves registry-encoded persistent patches for shared slots, including custom text and nested items. Treat captures, plans, YAML and reports as private. Fingerprints alone cannot reconstruct a component-bearing stack. Use `--observed` for component-only failures. Each entry in `mismatches` lists differing patch keys in `changedComponents`. Raw plans store normalized SNBT values in `expected.components` and `actual.components`.
+
+Patches must round-trip through the same registry, vanilla server and item command format. Unsupported syntax, truncated commands, patches over 32,768 characters or nesting beyond 64 levels can prevent replay. A vanilla server cannot restore unregistered mod components. Transient data and defaults are not patches. Exported YAML checks the target's component fingerprints; verification also checks the other slots.
+
 ## Reproduce a multiplayer count mismatch
 
-Start `watch container` with two clients viewing the same synchronized single chest, `--components --server-block x,y,z --trace-target bob --trace-slot 0 --stop-on duration` and a non-stopping `ItemStack.count` field watch. Keep the chest open for at least two consecutive samples of the same mismatch. `repro` requires a direct write on the observed stack from the server count to the divergent count, a matching reference client, and no trace overflow or eviction. It rejects component-bearing stacks (fingerprints cannot reconstruct data), other server operations and more than 16 writes. Only plain `item replace block ... container.N with item count` commands are reconstructed, not arbitrary recorded commands.
+Begin with two clients viewing the same synchronized single chest. If you don't know which client or slot will diverge, record without a debugger. Start the watch before the server writes and keep both screens open until it finishes:
+
+```sh
+mchd watch container alice bob --session coop --components --server-block 0,65,0 --duration-ms 30000
+mchd repro plan "$WATCH" --observed
+```
+
+Use the returned `evidence` path as `WATCH`. Pass `--observed` to `plan`, `reduce` or `verify` (MCP `request.observed: true`). The same client must disagree with the server at every affected slot; the other must match throughout the container. The final three or more consecutive samples must show the same state over at least one second with both client tick counters advancing. Do not issue further server writes during confirmation. Recovery before the end, an incomplete capture, or a traced watch cannot establish this result. `evidence.kind: observed` and an empty `hits` list identify behavioral evidence, not a Java writer.
+
+`mismatches` contains the joint signature. Top-level `slot`, `expected` and `actual` describe its first entry. `flow.control` and `flow.subject` compare the initial and final states; `flow.difference` compares final control to subject. A deletion that reproduces only part of the signature (`partial`) is not a valid reduction. A candidate that retains even one recorded mismatch is `still-failing`; unrelated differences are `regressed`. Only a match across the whole container passes.
+
+By default, add `--trace-target bob --trace-slot 0` to the watch and arm a non-stopping `ItemStack.count` field watch first. This mode requires two consecutive samples of the same mismatch, a direct write on the observed stack from the server count to the divergent count, a matching reference client, and no trace overflow or eviction (`evidence.kind: direct-write`). It never falls back to observation alone.
+
+Both modes reconstruct up to 16 structured `item replace block ... container.N with item[component=value,!removed] count` writes at the watched block. For the default traced mode:
 
 ```sh
 mchd repro plan "$WATCH"

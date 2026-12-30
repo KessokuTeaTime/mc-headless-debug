@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writerConfig, verifyWriter } from './slot-writer-smoke.mjs';
+import { writerConfig, verifyComponents, verifyWriter, verifySplit } from './slot-writer-smoke.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -37,8 +37,9 @@ async function open(name) {
 
 try {
   await target('server', 'wait', 'ready');
-  const mixinJar = process.env.MCHD_TEST_JDI_MIXIN;
-  const bob = mixinJar ? await writerConfig(config, mixinJar) : config;
+  const observed = !!process.env.MCHD_TEST_OBSERVED_MIXIN;
+  const mixinJar = process.env.MCHD_TEST_OBSERVED_MIXIN || process.env.MCHD_TEST_JDI_MIXIN;
+  const bob = mixinJar ? await writerConfig(config, mixinJar, !observed) : config;
   await both(name => exec(process.execPath, [cli, 'client', 'start', name, '--connect', 'server',
     '--session', session, '-c', name === 'bob' ? bob : config]));
   await both(name => target(name, 'wait', 'worldReady'));
@@ -92,8 +93,13 @@ try {
   await target('bob', 'wait', 'noScreen');
   await open('bob');
   if (mixinJar) {
-    await verifyWriter(config, session, target, control, watch);
+    await verifyWriter(config, session, target, control, watch, observed);
     await both(name => frame(name, gui => gui.slots?.[0]?.count === 12, 'failed to restore control stack'));
+    if (observed) {
+      await control(`item replace block 0 65 0 container.3 with diamond_sword[custom_name='"Tempered, blade"',enchantments={levels:{"minecraft:sharpness":2}},custom_data={serial:9007199254740993L,flags:[I;3,1]}]`);
+      await both(name => frame(name, gui => gui.slots?.[3]?.item === 'minecraft:diamond_sword', 'missing component guard'));
+      await verifyComponents(config, session, control, watch);
+    }
   }
   if (process.env.MCHD_TEST_NETEM === '1') {
     const report = await target('bob', 'network', 'experiment', '--server-block', '0,65,0', '--slot', '4', '--repeat', '3');
@@ -125,11 +131,37 @@ try {
   const before = await run('client', 'status', 'alice');
   await run('client', 'stop', 'bob');
   assert(!(await control('list')).some(line => line.includes('bob')));
-  await run('client', 'start', 'bob');
+  await exec(process.execPath, [cli, 'client', 'start', 'bob', '--connect', 'server', '--session', session, '-c', bob]);
   await target('bob', 'wait', 'worldReady');
   assert.equal((await run('client', 'status', 'alice')).pid, before.pid);
   assert((await control('list')).some(line => line.includes('bob')));
   console.log('Bob rejoined without restarting Alice');
+  if (observed) {
+    await call('alice', 'gui.key', { key: 256 });
+    await target('bob', 'wait', 'noScreen');
+    await control('tp bob 2.5 65 0.5 90 30');
+    for (const [type, size] of [['barrel', 27], ['dispenser', 9], ['dropper', 9], ['hopper', 5], ['shulker_box', 27]]) {
+      await control('setblock 0 65 0 air');
+      await control(`setblock 0 65 0 ${type}`);
+      await control(`item replace block 0 65 0 container.${size - 1} with diamond 7`);
+      await both(name => call(name, 'wait.ticks', { ticks: 10 }));
+      await both(name => target(name, 'act', 'use-block', '0', '65', '0'));
+      await both(name => frame(name, gui => gui.slots?.[size - 1]?.count === 7, `missing ${type} contents`));
+      const result = await run('compare', ...players, '--server-block', '0,65,0', '--container-type', type);
+      assert.equal(result.equal, true);
+      await both(name => call(name, 'gui.key', { key: 256 }));
+      console.log('Verified layout:', type, size);
+    }
+    await control('setblock 0 65 0 air');
+    await control('setblock 1 65 0 air');
+    await control('setblock 0 65 0 chest[facing=south,type=right]');
+    await control('setblock 1 65 0 chest[facing=south,type=left]');
+    await control('item replace block 0 65 0 container.0 with diamond 26');
+    await both(name => call(name, 'wait.ticks', { ticks: 10 }));
+    await both(open);
+    await assert.rejects(run('compare', ...players, '--server-block', '1,65,0', '--second-block', '0,65,0'), /GUI half order/);
+    await verifySplit(config, session, control, watch);
+  }
 } finally {
   const records = await Promise.allSettled(players.map(name => run('client', 'stop', name)));
   for (const record of records) console.log(record.status === 'fulfilled' ? record.value.status : record.reason.message);

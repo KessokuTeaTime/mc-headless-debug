@@ -984,10 +984,10 @@ final class BridgeRuntime {
     }
 
     private JsonObject inspectGui(Minecraft minecraft) {
-        return inspectGui(minecraft, false, -1);
+        return inspectGui(minecraft, false, false, -1);
     }
 
-    private JsonObject inspectGui(Minecraft minecraft, boolean components, int traceSlot) {
+    private JsonObject inspectGui(Minecraft minecraft, boolean components, boolean componentData, int traceSlot) {
         JsonObject result = new JsonObject();
         Screen screen = minecraft.screen;
         var window = minecraft.getWindow();
@@ -1046,7 +1046,8 @@ final class BridgeRuntime {
                 value.addProperty("active", slot.isActive());
                 boolean personal = minecraft.player != null && slot.container == minecraft.player.getInventory();
                 value.addProperty("playerInventory", personal);
-                if (components && !personal) value.add("components", SlotComponents.fingerprints(minecraft, stack));
+                if ((components || componentData) && !personal) value.add("components", SlotComponents.fingerprints(minecraft, stack));
+                if (componentData && !personal) value.addProperty("componentData", SlotComponents.componentData(minecraft, stack));
                 if (index == traceSlot && !personal) SlotComponents.capture(result, stack);
                 value.addProperty("hovered", slot == access.mchd$hoveredSlot());
                 value.addProperty("ref", ref("slot", screenId, index, x, y, 16, 16));
@@ -1162,7 +1163,7 @@ final class BridgeRuntime {
             try {
                 JsonObject result = new JsonObject();
                 result.add("gui", inspectGui(minecraft, optionalBoolean(observation.params, "components", false),
-                        optionalInt(observation.params, "traceSlot", -1)));
+                        optionalBoolean(observation.params, "componentData", false), optionalInt(observation.params, "traceSlot", -1)));
                 result.add("input", inputState(minecraft));
                 result.add("lifecycle", lifecycle(minecraft));
                 result.add("crosshair", FrameTarget.inspect(minecraft));

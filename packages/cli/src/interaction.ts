@@ -6,6 +6,8 @@ import type { Command } from 'commander';
 import { z } from 'zod';
 import { RpcClient } from './rpc-client.js';
 import { authority } from './container-authority.js';
+import { slotFlow } from './slot-flow.js';
+import { containerType, position, type LayoutOptions } from './container-layout.js';
 import { readTimeline } from './timeline.js';
 import { drainWindow, PendingWrites, writerSources } from './write-window.js';
 import { getClientStatus } from './sessions.js';
@@ -27,7 +29,7 @@ const frameSchema = z.object({
 });
 const LATEST_OBSERVATION = 'latest-observation.json';
 
-export async function observe(options: TargetOptions & { screenshot?: boolean | undefined; components?: boolean | undefined; traceSlot?: number | undefined }) {
+export async function observe(options: TargetOptions & { screenshot?: boolean | undefined; components?: boolean | undefined; componentData?: boolean | undefined; traceSlot?: number | undefined }) {
   const { endpoint, artifacts, runtime } = await readTargetConfig(options);
   const client = await RpcClient.fromEndpoint(endpoint);
   const id = randomUUID();
@@ -36,6 +38,7 @@ export async function observe(options: TargetOptions & { screenshot?: boolean | 
     await client.call('gui.observe', {
       ...(options.screenshot ? { name } : {}),
       ...(options.components ? { components: true } : {}),
+      ...(options.componentData ? { componentData: true } : {}),
       ...(options.traceSlot !== undefined ? { traceSlot: options.traceSlot } : {})
     })
   );
@@ -137,25 +140,28 @@ export async function act(options: TargetOptions, request: unknown) {
 }
 
 export const containerOptions = z.object({
-  serverBlock: z.array(z.int32()).length(3).optional(),
+  serverBlock: position.optional(), secondBlock: position.optional(), containerType: containerType.optional(),
   components: z.boolean().optional(),
   timeoutMs: z.int().min(0).max(60_000).optional()
 });
 const sharedSlot = z.object({ index: z.int().nonnegative(), item: z.string(), count: z.int().nonnegative() });
 const componentSlot = sharedSlot.extend({ components: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/)) });
-type SharedSlot = z.infer<typeof sharedSlot> & Partial<Pick<z.infer<typeof componentSlot>, 'components'>>;
+const rawSlot = componentSlot.extend({ componentData: z.string() });
+type SharedSlot = z.infer<typeof sharedSlot> & Partial<Pick<z.infer<typeof rawSlot>, 'components' | 'componentData'>>;
 
-async function containerSample(options: TargetOptions, targets: string[], components: boolean, block?: number[], history?: z.output<typeof watchOptions>) {
+async function containerSample(options: TargetOptions, targets: string[], mapping: LayoutOptions & { components?: boolean | undefined }, history?: z.output<typeof watchOptions>) {
+  if (!mapping.serverBlock && (mapping.secondBlock || mapping.containerType)) throw new Error('Specify --server-block for container mapping');
+  const components = !!mapping.components;
   const contents = await Promise.all(targets.map(async target => {
     const traceSlot = history?.traceTarget === target ? history.traceSlot : undefined;
-    const { gui, lifecycle } = await observe({ ...options, target, components, traceSlot });
+    const { gui, lifecycle } = await observe({ ...options, target, components, componentData: history?.componentData, traceSlot });
     const slots = new Map<number, SharedSlot>();
     for (const raw of gui.slots ?? []) {
       if (raw.playerInventory !== false) continue;
       if (components && raw.components === undefined) {
         throw new Error(`Missing component evidence for ${target}; restart with a compatible bridge`);
       }
-      const slot = (components ? componentSlot : sharedSlot).parse(raw);
+      const slot = (history?.componentData ? rawSlot : components ? componentSlot : sharedSlot).parse(raw);
       if (slots.has(slot.index)) throw new Error(`Duplicate slot ${slot.index} for ${target}`);
       slots.set(slot.index, slot);
     }
@@ -184,8 +190,10 @@ async function containerSample(options: TargetOptions, targets: string[], compon
       differences.push(Object.fromEntries(targets.map((target, n) => [target, slots[n] ?? null])));
     }
   }
-  const server = block ? await authority(options, block, targets, contents, components) : undefined;
+  const server = mapping.serverBlock ? await authority(options, mapping, targets, contents, components, history?.componentData) : undefined;
   return { equal: !differences.length && !server?.differences.length, clocks, differences,
+    ...(differences.length ? { relativeTo: targets[0], flow: Object.fromEntries(targets.slice(1).map((name, i) =>
+      [name, slotFlow(contents[0]!.slots.values(), contents[i + 1]!.slots.values())])) } : {}),
     ...(history ? { slots: Object.fromEntries(targets.map((target, i) => [target, [...contents[i]!.slots.values()]])) } : {}),
     ...(history?.traceTarget ? { token: contents[targets.indexOf(history.traceTarget)]?.token } : {}),
     ...(server ? { server } : {}), ...(components ? { changedComponents } : {}) };
@@ -195,11 +203,12 @@ export async function compareContainers(options: TargetOptions & z.input<typeof 
   if (!options.session || new Set(targets).size !== targets.length || targets.length < 2) {
     throw new Error('Compare at least two distinct clients in one session');
   }
-  const { components = false, timeoutMs = 0, serverBlock } = containerOptions.parse(options);
+  const settings = containerOptions.parse(options);
+  const timeoutMs = settings.timeoutMs ?? 0;
   const start = performance.now();
   let firstMismatch;
   for (let samples = 1; ; samples++) {
-    const sample = await containerSample(options, targets, components, serverBlock);
+    const sample = await containerSample(options, targets, settings);
     const elapsedMs = Math.floor(performance.now() - start);
     if (sample.equal || elapsedMs >= timeoutMs) {
       return { targets, ...sample, samples, elapsedMs, ...(firstMismatch ? { firstMismatch } : {}) };
@@ -210,6 +219,7 @@ export async function compareContainers(options: TargetOptions & z.input<typeof 
 }
 
 export const watchOptions = containerOptions.omit({ timeoutMs: true }).extend({
+  componentData: z.boolean().optional(),
   traceTarget: z.string().min(1).optional(),
   traceSlot: z.int().nonnegative().optional(),
   source: z.string().min(1).optional(),
@@ -221,6 +231,7 @@ export const watchOptions = containerOptions.omit({ timeoutMs: true }).extend({
 export async function watchContainer(options: TargetOptions & z.input<typeof watchOptions>, targets: string[]) {
   if (!options.session || targets.length < 2 || new Set(targets).size !== targets.length) throw new Error('Watch requires distinct clients in one session');
   const settings = watchOptions.parse(options);
+  if (settings.componentData) settings.components = true;
   const trace = settings.traceTarget;
   if (trace && !targets.includes(trace)) throw new Error('Trace target must be a watched client');
   if (!trace && (settings.traceSlot !== undefined || settings.source)) throw new Error('Slot or source tracing requires --trace-target');
@@ -260,10 +271,19 @@ export async function watchContainer(options: TargetOptions & z.input<typeof wat
     };
     // Preserve pre-existing events separately rather than blaming them on sample one.
     await capture(0);
+    let prior: Record<string, SharedSlot[]> | undefined;
     do {
-      const { token, ...sample } = await containerSample(options, targets, !!settings.components, settings.serverBlock, settings);
+      const { token, ...sample } = await containerSample(options, targets, settings, settings);
       const stamp = { sample: ++samples, elapsedMs: Math.round(performance.now() - start), recordedAt: new Date().toISOString() };
-      await write({ event: 'sample', ...stamp, ...sample });
+      const changes: Record<string, unknown> = Object.create(null);
+      if (prior && sample.slots) {
+        for (const target of targets) {
+          const flow = slotFlow(prior[target]!, sample.slots[target]!);
+          if (flow.changes.length) changes[target] = flow;
+        }
+      }
+      prior = sample.slots;
+      await write({ event: 'sample', ...stamp, ...sample, ...(Object.keys(changes).length ? { sincePrevious: changes } : {}) });
       const jvm = trace ? await capture(samples, sample.clocks[trace]?.tick, token) : undefined;
       if (!sample.equal && !firstMismatch) {
         const screenshots = await Promise.all(targets.map(async target => {
@@ -319,12 +339,16 @@ export function registerInteraction(program: Command): void {
       const config = await readTargetConfig(options);
       print(JSON.parse(await readFile(join(config.artifacts, LATEST_OBSERVATION), 'utf8')));
     });
+  const coordinates = (value: string) => value.split(',').map(part => /^-?\d+$/.test(part) ? Number(part) : NaN);
   const containerCommand = (command: Command) => command
     .option('--components', 'compare persistent item component patches')
-    .option('--server-block <x,y,z>', 'compare with a single container on server', value => value.split(',').map((part: string) => /^-?\d+$/.test(part) ? Number(part) : NaN))
+    .option('--server-block <x,y,z>', 'server container or first 27 slots of a double chest', coordinates)
+    .option('--second-block <x,y,z>', 'second half of a double chest (GUI slots 27–53)', coordinates)
+    .option('--container-type <type>', containerType.options.join(', '))
     .option('-c, --config <file>', 'configuration file', 'mchd.config.yaml')
     .requiredOption('--session <name>');
   containerCommand(program.command('watch').command('container <targets...>'))
+    .option('--component-data', 'save persistent shared-slot SNBT for replay (includes private text; implies --components)')
     .option('--trace-target <client>', 'consume existing JDI trace events from one watched client')
     .option('--trace-slot <index>', 'filter writer summaries by sampled ItemStack identity', Number)
     .option('--source <project>', 'link Java/Kotlin and Mixin stack frames to a local mod project')

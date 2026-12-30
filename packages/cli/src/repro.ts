@@ -12,15 +12,17 @@ import { installedMods, sha256 } from './comparison.js';
 import { readProjectConfig } from './config.js';
 import { minimizeConflict } from './conflict.js';
 import { readServerSlots } from './container-authority.js';
+import { replayLayout } from './container-layout.js';
 import { observe, waitForGame } from './interaction.js';
-import { chestScenario, extractRepro, replacement, type Actions, type Plan } from './repro-plan.js';
+import { chestScenario, extractRepro, replacement, restoreStack, type Actions, type Plan } from './repro-plan.js';
+import { componentData } from './component-data.js';
 import { RpcClient } from './rpc-client.js';
 import { runScenario } from './scenario-runner.js';
 import { createSession, destroySession, startClient, writeJson } from './sessions.js';
 import { readTargetConfig } from './target.js';
 
 const path = z.string().min(1);
-const inputs = { file: path, timeline: path.optional() };
+const inputs = { file: path, timeline: path.optional(), observed: z.boolean().optional() };
 const launch = { ...inputs, jar: path, eulaFile: path, replace: path };
 export const reproSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('plan'), ...inputs }),
@@ -35,10 +37,15 @@ type State = { control: Slots; subject: Slots; server: Slots };
 export function classifyReplay(plan: Plan, expected: Slots, state: State) {
   if (!isDeepStrictEqual(state.server, expected) || !isDeepStrictEqual(state.control, expected)) return 'inconclusive';
   if (isDeepStrictEqual(state.subject, expected)) return 'pass';
-  const failing = expected.slice();
-  failing[plan.slot] = plan.actual;
-  return isDeepStrictEqual(expected[plan.slot], plan.expected) && isDeepStrictEqual(state.subject, failing)
-    ? 'fail' : 'regressed';
+  let matched = 0;
+  for (const [index, value] of expected.entries()) {
+    if (isDeepStrictEqual(value, state.subject[index])) continue;
+    const recorded = plan.mismatches.find(m => m.slot === index);
+    if (!recorded || !isDeepStrictEqual(recorded.expected, value) ||
+        !isDeepStrictEqual(recorded.actual, state.subject[index])) return 'regressed';
+    matched++;
+  }
+  return matched === plan.mismatches.length ? 'fail' : 'partial';
 }
 
 type Trial = { phase: string; operations: string[]; outcome: ReturnType<typeof classifyReplay>; state: State };
@@ -47,16 +54,22 @@ async function replay(config: string, session: string, plan: Plan, directory: st
   const client = async (target: string) => RpcClient.fromEndpoint((await readTargetConfig({ config, session, target })).endpoint);
   const server = await client('server');
   await runScenario(chestScenario(plan), undefined, directory, client, () => {});
+  const layout = replayLayout(plan.layout);
   const snapshot = async (target: string) => {
-    const { gui } = await observe({ config, session, target, components: true });
+    const { gui } = await observe({ config, session, target, components: true, componentData: plan.componentData });
     const slots = gui.slots?.filter(s => s.playerInventory === false);
-    return z.array(z.object({ index: z.int(), item: z.string(), count: z.int(), components: z.record(z.string(), z.string()) }))
-      .length(27).parse(slots).sort((a, b) => a.index - b.index);
+    return z.array(z.object({ index: z.int(), item: z.string(), count: z.int(), components: z.record(z.string(), z.string()),
+      componentData: z.string().optional() })).length(layout.size).parse(slots).sort((a, b) => a.index - b.index)
+      .map(s => plan.componentData ? restoreStack(s, true) : s);
   };
   const read = async (): Promise<State> => {
-    const [control, subject, items] = await Promise.all([snapshot(plan.control), snapshot(plan.subject), readServerSlots(server, [0, 65, 0])]);
-    const authority = plan.initial.map(({ index }) => ({ index, components: {}, ...(items.get(index) ?? { item: 'minecraft:air', count: 0 }) }));
-    if ([...items.keys()].some(index => index >= 27)) throw new Error('Unexpected server slot');
+    const [control, subject, items] = await Promise.all([snapshot(plan.control), snapshot(plan.subject), readServerSlots(server, layout, plan.componentData)]);
+    const authority = plan.initial.map(({ index }) => {
+      const value = items.get(index);
+      const components = componentData(value?.componentData ?? '{}');
+      if (!plan.componentData && value?.damage !== undefined) components['minecraft:damage'] = String(value.damage);
+      return { index, item: value?.item ?? 'minecraft:air', count: value?.count ?? 0, components };
+    });
     return { control, subject, server: authority };
   };
   const set = async (stack: Plan['expected']) => {
@@ -68,11 +81,14 @@ async function replay(config: string, session: string, plan: Plan, directory: st
     const deadline = performance.now() + 8000;
     let previous: State | undefined;
     let stable = 0;
+    let since = 0;
     do {
       const state = await read();
       const outcome = classifyReplay(plan, expected, state);
       stable = isDeepStrictEqual(previous, state) ? stable + 1 : 1;
-      if (outcome !== 'inconclusive' && stable >= 3) return { outcome, state };
+      if (stable === 1) since = performance.now();
+      if (outcome !== 'inconclusive' && stable >= 3 &&
+          (plan.evidence.kind !== 'observed' || performance.now() - since >= 1000)) return { outcome, state };
       previous = state;
       await delay(200);
     } while (performance.now() < deadline);
@@ -94,7 +110,7 @@ async function replay(config: string, session: string, plan: Plan, directory: st
 
 export async function repro(config: string, input: z.input<typeof reproSchema>) {
   const request = reproSchema.parse(input);
-  const plan = await extractRepro(request.file, request.timeline);
+  const plan = await extractRepro(request.file, request.timeline, request.observed);
   if (request.action === 'plan') return plan;
   const project = await readProjectConfig(config);
   if (!['docker', 'macos'].includes(project.runtime.backend)) throw new Error('Chest replay requires Docker');
@@ -118,6 +134,8 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
   let scenario: string | undefined;
   const finish = async (outcome: string, error?: string) => {
     const result = { schemaVersion: 1, report, outcome, passed: outcome === 'verified' || outcome === 'reduced',
+      evidence: plan.evidence, subject: plan.subject, control: plan.control, slot: plan.slot, layout: plan.layout,
+      componentData: plan.componentData, changedComponents: plan.changedComponents, mismatches: plan.mismatches, flow: plan.flow,
       error, sessions, scenario, original: before.hashes, candidate: after?.hashes, bridge, serverHash,
       operations: plan.actions.length, retained: reduced?.length, trials: trials.map(({ state, ...trial }) => trial) };
     await writeJson(report, { ...result, trials });
@@ -158,7 +176,7 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
       if (candidate) {
         for (const [phase, actions] of [['candidate-minimal', reduced!], ['candidate-full', plan.actions]] as const) {
           const verdict = await trial(phase, actions);
-          if (verdict !== 'pass') return verdict === 'fail' ? 'still-failing' : verdict;
+          if (verdict !== 'pass') return verdict === 'fail' || verdict === 'partial' ? 'still-failing' : verdict;
         }
         return 'verified';
       }
@@ -167,6 +185,8 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
       const subset = (ids: string[]) => plan.actions.filter(a => ids.includes(a.id));
       const minimum = await minimizeConflict(plan.actions.map(a => a.id), async ids => {
         const verdict = await trial('deletion', subset(ids));
+        // A partial signature proves this deletion no longer reproduces the whole fault.
+        if (verdict === 'partial') return 'pass';
         return verdict === 'regressed' ? 'inconclusive' : verdict;
       }, 64);
       if (!minimum.minimal) return 'inconclusive';
@@ -186,9 +206,10 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
 }
 
 export function registerRepro(program: Command) {
-  const command = program.command('repro').description('Reduce a recorded two-client chest count mismatch and verify a replacement JAR');
+  const command = program.command('repro').description('Reduce recorded two-client container mismatches and verify a replacement JAR');
   for (const action of ['plan', 'reduce', 'verify']) {
     const sub = command.command(`${action} <file>`).option('--timeline <file>', 'server timeline for a moved watch file')
+      .option('--observed', 'Infer persistent slot differences from an untraced watch; no JVM attribution')
       .option('-c, --config <file>', 'subject client project', 'mchd.config.yaml');
     if (action !== 'plan') sub.requiredOption('--jar <file>', 'vanilla dedicated server JAR')
       .requiredOption('--eula-file <file>', 'existing accepted eula.txt')

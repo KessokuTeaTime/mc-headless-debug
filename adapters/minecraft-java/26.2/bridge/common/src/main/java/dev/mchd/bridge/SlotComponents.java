@@ -11,6 +11,7 @@ import java.util.HexFormat;
 import java.util.TreeSet;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.item.ItemStack;
 
 final class SlotComponents {
@@ -24,6 +25,13 @@ final class SlotComponents {
 		String token = java.util.UUID.randomUUID().toString();
 		latest = new Snapshot(token, stack.isEmpty() ? null : new java.lang.ref.WeakReference<>(stack));
 		gui.addProperty("slotToken", token);
+	}
+
+	// Keep NBT numeric types and arrays; JSON fingerprints alone cannot restore them.
+	static String componentData(Minecraft minecraft, ItemStack stack) {
+		if (stack.isEmpty() || stack.getComponentsPatch().isEmpty()) return "{}";
+		var ops = minecraft.level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+		return DataComponentPatch.CODEC.encodeStart(ops, stack.getComponentsPatch()).getOrThrow().toString();
 	}
 
 	// Compare persistent overrides, not client-local defaults or object identity.

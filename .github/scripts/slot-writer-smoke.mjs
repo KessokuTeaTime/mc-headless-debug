@@ -8,7 +8,7 @@ import { readTargetConfig } from '../../packages/cli/dist/index.js';
 const source = fileURLToPath(new URL('../fixtures/slot-writer/', import.meta.url));
 
 // Only Bob gets the diagnostic Mixin. Keep the same project/session paths as Alice.
-export async function writerConfig(config, mixinJar) {
+export async function writerConfig(config, mixinJar, debug) {
   const project = await readTargetConfig({ config });
   assert.equal(project.runtime.adapter, 'minecraft-java/1.21.1/fabric');
   assert.equal(project.runtime.options.bridgeOnly, true);
@@ -24,12 +24,12 @@ export async function writerConfig(config, mixinJar) {
   const jar = join(out, 'writer.jar');
   execFileSync('jar', ['cf', jar, '-C', classes, '.']);
   const path = join(out, 'config.json');
-  Object.assign(project.runtime.options, { debug: true, bridgeOnly: false, mods: [jar] });
+  Object.assign(project.runtime.options, { debug, bridgeOnly: false, mods: [jar] });
   await writeFile(path, JSON.stringify(project));
   return path;
 }
 
-async function afterBaseline(dir, change, signal) {
+async function afterBaseline(dir, marker, change, signal) {
   for await (const { filename } of watch(dir, { signal })) {
     if (!filename?.match(/^container-.*\.ndjson$/)) continue;
     // Directory watchers on macOS can report creation but not later appends.
@@ -37,32 +37,89 @@ async function afterBaseline(dir, change, signal) {
     const updates = watch(path, { signal });
     try {
       const lines = await readFile(path, 'utf8');
-      if (lines.includes('"slotObject":')) return change();
+      if (lines.includes(marker)) return change();
       for await (const _ of updates) {
-        if ((await readFile(path, 'utf8')).includes('"slotObject":')) return change();
+        if ((await readFile(path, 'utf8')).includes(marker)) return change();
       }
     } finally { await updates.return(); }
   }
 }
 
-export async function verifyWriter(config, session, target, control, monitor) {
+export async function verifySplit(config, session, control, monitor) {
   const { artifacts } = await readTargetConfig({ config, session, target: 'alice' });
-  const state = await target('bob', 'debug', 'watch', '--trace', '--class-name', 'net.minecraft.class_1799', '--field', 'field_8031');
-  const probe = state.breakpoints.at(-1);
+  const abort = new AbortController();
+  const [, report] = await Promise.all([
+    afterBaseline(artifacts, '"event":"sample"', async () => {
+      await control('item replace block 0 65 0 container.2 with stone 6');
+      await control('item replace block 0 65 0 container.0 with diamond 13');
+      await control('item replace block 1 65 0 container.26 with diamond 13');
+    }, abort.signal).catch(error => { if (error.code !== 'ABORT_ERR') throw error; }),
+    monitor('--second-block', '1,65,0', '--duration-ms', '12000').finally(() => abort.abort())
+  ]);
+  console.log('Double chest evidence:', report.evidence);
+  const plan = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../../packages/cli/dist/cli.js', import.meta.url)),
+    'repro', 'plan', report.evidence, '--observed'], { encoding: 'utf8' }));
+  assert.deepEqual(plan.mismatches.map(m => [m.slot, m.expected.count, m.actual.count]), [[0, 13, 14], [53, 13, 14]]);
+  assert.equal(plan.flow.control.itemNet['minecraft:diamond'], 0);
+  assert.equal(plan.flow.difference.itemNet['minecraft:diamond'], 2);
+  assert.deepEqual(plan.flow.control.changes.find(c => c.item === 'minecraft:diamond').destinations, [{ index: 53, count: 13 }]);
+}
+
+export async function verifyComponents(config, session, control, monitor) {
+  const { artifacts } = await readTargetConfig({ config, session, target: 'alice' });
   const abort = new AbortController();
   try {
-    assert.ok(probe.bound);
     const [_, report] = await Promise.all([
-      afterBaseline(artifacts, async () => {
+      afterBaseline(artifacts, '"event":"sample"', async () => {
+        await control('item replace block 0 65 0 container.2 with stone 6');
+        await control('item replace block 0 65 0 container.1 with diamond_sword[damage=37]');
+      }, abort.signal).catch(error => { if (error.code !== 'ABORT_ERR') throw error; }),
+      monitor('--component-data', '--duration-ms', '12000').finally(() => abort.abort())
+    ]);
+    console.log('Component evidence:', report.evidence);
+    const plan = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../../packages/cli/dist/cli.js', import.meta.url)),
+      'repro', 'plan', report.evidence, '--observed'], { encoding: 'utf8' }));
+    assert.deepEqual([plan.subject, plan.slot, plan.expected.count, plan.actual.count], ['bob', 1, 1, 1]);
+    assert.deepEqual(plan.changedComponents, ['minecraft:damage']);
+    assert.equal(plan.expected.components['minecraft:damage'], '37');
+    assert.equal(plan.actual.components['minecraft:damage'], '39');
+    assert.ok(plan.initial[3].components['minecraft:custom_name']);
+    assert.ok(plan.initial[3].components['minecraft:enchantments']);
+    assert.match(plan.initial[3].components['minecraft:custom_data'], /9007199254740993L/);
+  } finally {
+    abort.abort();
+    for (const i of [1, 2, 3]) await control(`item replace block 0 65 0 container.${i} with air`);
+  }
+}
+
+export async function verifyWriter(config, session, target, control, monitor, observed) {
+  const { artifacts } = await readTargetConfig({ config, session, target: 'alice' });
+  const state = observed ? undefined : await target('bob', 'debug', 'watch', '--trace', '--class-name', 'net.minecraft.class_1799', '--field', 'field_8031');
+  const probe = state?.breakpoints.at(-1);
+  const abort = new AbortController();
+  try {
+    if (!observed) assert.ok(probe.bound);
+    const args = observed ? [] : ['--trace-target', 'bob', '--trace-slot', '0', '--source', source];
+    const [_, report] = await Promise.all([
+      afterBaseline(artifacts, observed ? '"event":"sample"' : '"slotObject":', async () => {
         await control('item replace block 0 65 0 container.2 with stone 6');
         await control('item replace block 0 65 0 container.0 with diamond 13');
       }, abort.signal)
         .catch(error => { if (error.code !== 'ABORT_ERR') throw error; }),
-      monitor('--trace-target', 'bob', '--trace-slot', '0', '--source', source, '--duration-ms', '12000')
+      monitor(...args, '--duration-ms', '12000')
         .finally(() => abort.abort()),
     ]);
-    console.log('JDI slot evidence:', report.evidence);
+    console.log(observed ? 'Observed evidence:' : 'JDI slot evidence:', report.evidence);
     assert.equal(report.reason, 'duration');
+    if (observed) {
+      assert.equal(report.trace, undefined);
+      const plan = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../../packages/cli/dist/cli.js', import.meta.url)),
+        'repro', 'plan', report.evidence, '--observed'], { encoding: 'utf8' }));
+      assert.deepEqual([plan.subject, plan.slot, plan.expected.count, plan.actual.count], ['bob', 0, 13, 14]);
+      assert.equal(plan.evidence.kind, 'observed');
+      assert.deepEqual(plan.hits, []);
+      return;
+    }
     assert.equal(report.trace.overflow, false);
     const rows = (await readFile(report.evidence, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const mismatch = rows.find(r => r.event === 'sample' && r.slots.alice[0].count === 13 && r.slots.bob[0].count === 14);
@@ -82,7 +139,7 @@ export async function verifyWriter(config, session, target, control, monitor) {
     console.log('JDI writer:', JSON.stringify(writer));
   } finally {
     abort.abort();
-    await target('bob', 'debug', 'clear', '--id', probe.id);
+    if (probe) await target('bob', 'debug', 'clear', '--id', probe.id);
     await control('item replace block 0 65 0 container.0 with diamond 12');
     await control('item replace block 0 65 0 container.2 with air');
   }

@@ -296,14 +296,14 @@ server.registerTool('minecraft_scenario', {
   return { content: [{ type: 'text', text: steps.join('\n') }] };
 });
 server.registerTool('minecraft_watch_container', {
-  description: 'Sample shared slots and save NDJSON plus mismatch screenshots. traceTarget drains that client’s JDI buffer; traceSlot filters by stack identity and source indexes a local mod project.',
+  description: 'Sample shared slots and save NDJSON plus mismatch screenshots. componentData saves persistent patches for replay, including private text. traceTarget drains JDI events; traceSlot filters by stack identity and source indexes a local mod project.',
   inputSchema: { config: targetSchema.config, session: z.string(), targets: z.array(z.string()).min(2), ...watchOptions.shape }
 }, async ({ targets, ...options }) => ({
   content: [{ type: 'text', text: JSON.stringify(await watchContainer(options, targets)) }]
 }));
 
 server.registerTool('minecraft_compare', {
-  description: 'Compare shared slots, optionally including persistent item component patches. Retry mismatches with timeoutMs and retain the first difference.',
+  description: 'Compare shared slots and item flows. Supply serverBlock and secondBlock in GUI order for a double chest. Retry mismatches with timeoutMs and retain the first difference.',
   inputSchema: { config: targetSchema.config, session: z.string(), targets: z.array(z.string()).min(2), ...containerOptions.shape }
 }, async ({ targets, ...options }) => ({
   content: [{ type: 'text', text: JSON.stringify(await compareContainers(options, targets)) }]
@@ -403,7 +403,7 @@ server.registerTool('minecraft_inquire', {
 });
 
 server.registerTool('minecraft_repro', {
-  description: 'Plan a recorded chest count failure offline. Reduce or verify launches a disposable Docker server and two clients per branch with trusted JARs and an existing accepted eula.txt.',
+  description: 'Plan recorded container mismatches offline. Use observed: true for untraced watches, including joint slot failures. Reduce or verify launches a disposable Docker server and two clients per branch with trusted JARs and an existing accepted eula.txt.',
   inputSchema: { config: targetSchema.config, request: reproSchema }
 }, async ({ config, request }) => {
   const result = await repro(config, request);
