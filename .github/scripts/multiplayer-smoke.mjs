@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { writerConfig, verifyWriter } from './slot-writer-smoke.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +37,10 @@ async function open(name) {
 
 try {
   await target('server', 'wait', 'ready');
-  await both(name => run('client', 'start', name, '--connect', 'server'));
+  const mixinJar = process.env.MCHD_TEST_JDI_MIXIN;
+  const bob = mixinJar ? await writerConfig(config, mixinJar) : config;
+  await both(name => exec(process.execPath, [cli, 'client', 'start', name, '--connect', 'server',
+    '--session', session, '-c', name === 'bob' ? bob : config]));
   await both(name => target(name, 'wait', 'worldReady'));
   await both(name => target(name, 'wait', 'noScreen'));
   const online = await control('list');
@@ -56,7 +60,49 @@ try {
     console.log(command, await control(command));
   }
   await both(name => call(name, 'wait.ticks', { ticks: 15 }));
-  const [alice] = await both(open);
+  // Two distinct chests isolate component differences from item and count differences.
+  for (const command of ['setblock 2 65 2 air', 'setblock 2 65 2 chest',
+    'item replace block 2 65 2 container.0 with diamond 12',
+    'item replace block 0 65 0 container.1 with diamond_sword[damage=7]',
+    'item replace block 2 65 2 container.1 with diamond_sword[damage=9]']) await control(command);
+  await open('alice');
+  await target('bob', 'act', 'use-block', '2', '65', '2');
+  await both(name => frame(name, gui => gui.slots?.[1]?.item === 'minecraft:diamond_sword', 'missing control sword'));
+  assert.equal((await run('compare', ...players)).equal, true);
+  const mismatch = await run('compare', ...players, '--components', '--server-block', '0,65,0');
+  assert.equal(mismatch.server.differences[0].expected.damage, 7);
+  assert.deepEqual(mismatch.server.differences.flatMap(d => d.mismatched.map(m => m.target)), ['bob']);
+  assert.equal(mismatch.equal, false);
+  assert.deepEqual(mismatch.changedComponents, { 1: ['minecraft:damage'] });
+  const watch = (...args) => run('watch', 'container', ...players, '--components', '--server-block', '0,65,0', ...args);
+  const detected = await watch('--stop-on', 'mismatch');
+  assert.equal(detected.reason, 'mismatch');
+  assert.ok(detected.firstMismatch.screenshots.every(s => s.path));
+  const [recovered] = await Promise.all([watch('--stop-on', 'recovery'), (async () => {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    await control('item replace block 2 65 2 container.1 with diamond_sword[damage=7]');
+  })()]);
+  assert.equal(recovered.reason, 'recovery');
+  assert.ok(recovered.recovery.sample > recovered.firstMismatch.sample);
+  console.log('Recovered:', recovered.evidence);
+  assert.equal((await run('compare', ...players, '--components', '--server-block', '0,65,0', '--timeout-ms', '5000')).equal, true);
+  console.log('Equal item IDs and counts; damage difference detected and resolved');
+  await control('item replace block 0 65 0 container.1 with air');
+  await call('bob', 'gui.key', { key: 256 });
+  await target('bob', 'wait', 'noScreen');
+  await open('bob');
+  if (mixinJar) {
+    await verifyWriter(config, session, target, control, watch);
+    await both(name => frame(name, gui => gui.slots?.[0]?.count === 12, 'failed to restore control stack'));
+  }
+  if (process.env.MCHD_TEST_NETEM === '1') {
+    const report = await target('bob', 'network', 'experiment', '--server-block', '0,65,0', '--slot', '4', '--repeat', '3');
+    console.log(JSON.stringify(report.results));
+    assert.equal(report.results.length, 3);
+    assert.ok(report.results.every(r => r.p50 !== null));
+    await frame('bob', gui => gui.slots?.[4]?.empty, 'probe not removed');
+  }
+  const alice = await frame('alice', gui => gui.slots?.[1]?.empty, 'control sword still present');
   assert.equal((await run('compare', ...players)).equal, true);
   const ref = alice.gui.slots[0].ref;
   await assert.rejects(target('bob', 'act', 'hover', '--ref', ref), /stale/i);

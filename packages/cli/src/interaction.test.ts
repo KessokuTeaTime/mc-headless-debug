@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RpcClient } from './rpc-client.js';
-import { registerInteraction } from './interaction.js';
+import { compareContainers, registerInteraction } from './interaction.js';
+import { consistency } from './consistency.js';
 import { readTargetConfig } from './target.js';
 
 vi.mock('./target.js', () => ({ readTargetConfig: vi.fn() }));
@@ -23,6 +24,53 @@ afterEach(async () => {
   ));
 });
 
+describe('shared container evidence', () => {
+  const options = { config: 'mchd.config.yaml', session: 'coop' };
+  const targets = ['alice', 'bob'];
+  const slot = (index: number, damage: string) => ({ index, item: 'minecraft:stone_sword', count: 1,
+    playerInventory: false, components: { 'minecraft:damage': damage.repeat(64) } });
+  const frame = (tick: number, slots: unknown[]) => ({
+    gui: { widgets: [], slots }, lifecycle: { tick, frame: tick + 10 },
+    input: { x: 0, y: 0, windowWidth: 640, windowHeight: 480 }
+  });
+  async function sampleFrames(...frames: unknown[]) {
+    mockTarget(await temporaryArtifacts());
+    const call = vi.fn();
+    for (const value of frames) call.mockResolvedValueOnce(value);
+    vi.spyOn(RpcClient, 'fromEndpoint').mockResolvedValue({ call } as unknown as RpcClient);
+    return call;
+  }
+
+  it('retains the first component mismatch and both clocks after convergence in a suite', async () => {
+    const call = await sampleFrames(frame(1, [slot(0, 'a')]), frame(4, [slot(0, 'b')]),
+      frame(7, [slot(0, 'b')]), frame(8, [slot(0, 'b')]));
+    const result = await consistency(options, { kind: 'container', components: true, targets, timeoutMs: 3000 });
+    expect(call).toHaveBeenCalledWith('gui.observe', { components: true });
+    expect(result).toMatchObject({ equal: true, samples: 2, differences: [], clocks: { bob: { tick: 8 } },
+      firstMismatch: { equal: false, changedComponents: { 0: ['minecraft:damage'] },
+        clocks: { alice: { tick: 1, frame: 11 }, bob: { tick: 4, frame: 14 } } } });
+  });
+
+  it('aligns sparse slots by index, excluding personal slots and component data by default', async () => {
+    const call = await sampleFrames(frame(1, [slot(4, 'a'), slot(2, 'a'), { playerInventory: true }]),
+      frame(2, [slot(2, 'b'), slot(4, 'b')]));
+    expect((await compareContainers(options, targets)).equal).toBe(true);
+    expect(call).toHaveBeenCalledWith('gui.observe', {});
+  });
+
+  it('reports a missing index without shifting other differences and never retries with a zero budget', async () => {
+    const call = await sampleFrames(frame(1, [slot(1, 'a'), slot(2, 'a')]), frame(2, [slot(2, 'a')]));
+    const result = await compareContainers({ ...options, timeoutMs: 0 }, targets);
+    expect(result.differences).toEqual([{ alice: { index: 1, item: 'minecraft:stone_sword', count: 1 }, bob: null }]);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an old bridge instead of silently treating missing component evidence as empty', async () => {
+    const legacy = frame(1, [{ ...slot(0, 'a'), components: undefined }]);
+    await sampleFrames(legacy, legacy);
+    await expect(compareContainers({ ...options, components: true }, targets)).rejects.toThrow('Missing component evidence');
+  });
+});
 describe('registerInteraction', () => {
   it('observes the GUI, captures a screenshot, and retains the latest observation', async () => {
     const artifacts = await temporaryArtifacts();

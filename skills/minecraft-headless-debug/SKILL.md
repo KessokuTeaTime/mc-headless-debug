@@ -11,7 +11,7 @@ Use `mchd` instead of launching a local game window when a Minecraft mod needs r
 
 `node <skill-dir>/scripts/bootstrap.mjs --help` and `--version` show the wrapper options and pinned version without installing. Put CLI arguments after `--`: `node <skill-dir>/scripts/bootstrap.mjs -- onboard --help`. Choose a loader with `-- onboard . --loader fabric` or `-- onboard . --loader neoforge`.
 
-From a trusted mod directory, run `node <skill-dir>/scripts/bootstrap.mjs` (replace `<skill-dir>` with this Skill's absolute directory). Node.js 24+ with npm is required. The script reuses a compatible installation, otherwise verifies the versioned bundle and installs privately in `~/.mchd/tools` or `MCHD_AGENT_HOME`. Never install globally or edit PATH. Use `--offline` with the portable Skill to prohibit installer downloads. If a release is unavailable, use the portable Skill or pass `--archive /absolute/path/to/mc-headless-debug-0.5.0.tgz` with its trusted `.sha256` sidecar.
+From a trusted mod directory, run `node <skill-dir>/scripts/bootstrap.mjs` (replace `<skill-dir>` with this Skill's absolute directory). Node.js 24+ with npm is required. The script reuses a compatible installation, otherwise verifies the versioned bundle and installs privately in `~/.mchd/tools` or `MCHD_AGENT_HOME`. Never install globally or edit PATH. Use `--offline` with the portable Skill to prohibit installer downloads. If a release is unavailable, use the portable Skill or pass `--archive /absolute/path/to/mc-headless-debug-0.6.0.tgz` with its trusted `.sha256` sidecar.
 
 The default command is `onboard`, not a game launch. Inspect `route`, `ready`, `checks`, selected backend and mod versions. `smoke` uses the existing trusted configuration and suite; `probe` uses an external Docker workspace. Use `--probe` to ignore an existing config when the source must remain untouched. Never auto-enable `--build` or run an untrusted adapter. When ready and asked to test, use `node <skill-dir>/scripts/bootstrap.mjs -- onboard <directory> --run` with the same selection options. Check `passed` separately from `ready`.
 
@@ -68,6 +68,11 @@ For work across invocations, use `mchd session create demo --backend docker` and
 ## Multiplayer
 
 Use a disposable world and a matching runnable server JAR. Never accept the Minecraft EULA for the user. After user acceptance, `server start server --session demo --jar <path>` uses the server's saved `eula.txt`. Wait for `wait ready --session demo --target server`, then `client start alice --session demo --connect server` and repeat for Bob. `wait worldReady` each player. Use `server command server list --session demo` for authoritative presence. `act chat`, `act use-block`, `act hover --slot`, `act scale` and `compare alice bob --session demo` support shared-world inspection. Re-observe after scale or screen changes; never reuse a reference from another instance. Use `examples/scenarios/multiplayer.yaml` for a two-player barrier and assertions; barriers do not lock game ticks.
+
+If counts match but item state differs, use `compare alice bob --session demo --components --timeout-ms 3000`. Check `changedComponents` by slot and `firstMismatch` for differences that resolved on retry. Confirm both clients opened the same block independently.
+For an armed `debug watch --trace`, use `watch container alice bob --session demo --trace-target bob --trace-slot 0 --source ../Mod`. This consumes Bob's trace buffer. Check `trace.overflow`, the writer's object ID, values and source matches. A shared tick alone does not identify a writer.
+
+Use `repro plan <watch.ndjson>` for a sustained plain chest count mismatch with a direct slot writer. `repro verify` needs a trusted subject mod config, `--jar`, `--eula-file`, `--replace` and `--candidate`. Only claim `verified` for the recorded inputs and guard slots. Never replay the exported setup in a saved world.
 
 ## Execution
 

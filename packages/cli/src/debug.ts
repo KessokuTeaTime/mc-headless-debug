@@ -34,6 +34,7 @@ export const debugSchema = z
     frame: z.int().nonnegative().optional(),
     thread: identifier.optional(),
     object: identifier.optional(),
+    slotToken: z.uuid().optional(),
     id: identifier.optional(),
     trace: z.boolean().optional(),
   })

@@ -22,6 +22,7 @@ import { RpcClient } from './rpc-client.js';
 import { runRuntime } from './runtime.js';
 import { runScenarioFile } from './scenario-runner.js';
 import { registerInteraction } from './interaction.js';
+import { experiment } from './network.js';
 import { focus } from './focus.js';
 import { registerExecution } from './execution.js';
 import { startViewer } from './viewer.js';
@@ -38,6 +39,7 @@ import { investigate } from './investigate.js';
 import { conflict } from './conflict-run.js';
 import { verifyConflict } from './verify-conflict.js';
 import { registerCause } from './cause.js';
+import { registerRepro } from './repro.js';
 import { inquire } from './inquiry.js';
 import {serve,service} from './service.js';
 import { recording } from './recording.js';
@@ -80,6 +82,7 @@ registerLab(program);
 registerAnimation(program);
 registerAudio(program);
 registerCause(program);
+registerRepro(program);
 program.command('serve').description('Run the private local investigation broker').option('--jvms <n>','JVM slots',Number,2).option('--containers <n>','container slots',Number,2).option('--memory-mi-b <n>','memory reservation budget in MiB',Number,8192).action(async ({jvms,containers,memoryMiB})=>serve({jvms,containers,memoryMiB}));
 program.command('service <request>').description('Send a JSON request to the local broker').action(async request=>console.log(JSON.stringify(await service(JSON.parse(request)),null,2)));
 const iterate = program.command('iterate').description('Reuse an isolated Docker game through mchd serve');
@@ -182,8 +185,15 @@ program.command('network <action>').description('Apply, reset, disconnect or rec
   .requiredOption('--session <name>').requiredOption('--target <name>')
   .option('--delay-ms <ms>', 'outgoing delay', Number).option('--jitter-ms <ms>', 'delay variation', Number)
   .option('--loss-percent <percent>', 'outgoing packet loss', Number)
+  .option('--profiles <names>', 'experiment: normal,slow,lossy', value => value.split(','))
+  .option('--server-block <xyz>', 'experiment: disposable chest x,y,z', value => value.split(',').map((v: string) => /^-?\d+$/.test(v) ? Number(v) : NaN))
+  .option('--slot <index>', 'experiment: reserved empty slot', Number)
+  .option('--repeat <n>', 'experiment: trials per profile', Number)
+  .option('--timeout-ms <ms>', 'experiment: per-trial observation budget', Number)
   .action(async (action, { config, session, target, ...spec }) => {
-    console.log(JSON.stringify(await network({ config, session, target }, { action, ...spec }), null, 2));
+    const options = { config, session, target };
+    const result = action === 'experiment' ? await experiment(options, spec) : await network(options, { action, ...spec });
+    console.log(JSON.stringify(result, null, 2));
   });
 
 program.command('viewer').description('Serve a local live debugger for a managed session')

@@ -46,7 +46,7 @@ export type ProjectConfig = z.infer<typeof projectConfigSchema>;
 
 export const rpcMethodSchema = z.string()
   .min(3)
-  .regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/);
+  .regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-zA-Z0-9_-]*)+$/);
 export type RpcMethod = z.infer<typeof rpcMethodSchema>;
 
 export const rpcTimeoutSchema = z.int().positive().max(600_000).default(30_000);

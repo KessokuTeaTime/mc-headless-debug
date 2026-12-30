@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startDebugger } from '../../packages/cli/dist/debug-worker.js';
+import { drainWindow } from '../../packages/cli/dist/write-window.js';
 import {
   assist,
   createSession,
@@ -258,7 +259,13 @@ try {
   await call('resume');
   const guarded = await stopped('watch');
   assert.equal(guarded.write.field, 'score');
-  const [initialToken,...beforeResume] = await drained(4);
+  const window = await drainWindow(options, 2);
+  assert.equal(window.sample, 2);
+  assert.equal(window.target, options.target);
+  assert.equal(window.overflow, false);
+  assert.equal(window.writers.at(-1).field, 'Example.score');
+  assert.equal(window.writers.at(-1).writer.className, 'Scribe');
+  const [initialToken,...beforeResume] = window.events;
   assert.equal(initialToken.hit.method, '<init>');
   assert.equal(initialToken.write.after, '<redacted:string>');
   assert.deepEqual(

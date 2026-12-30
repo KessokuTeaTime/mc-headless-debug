@@ -142,7 +142,7 @@ public final class Jdi {
         );
         case "line", "method", "exception", "watch" -> add(action, p);
         case "clear" -> clear(p.get("id"));
-        case "drain" -> drain();
+        case "drain" -> drain(p.get("slotToken"));
         case "into", "over", "out" -> step(action, p);
         case "resume" -> resume();
         case "reload" -> reload();
@@ -406,8 +406,25 @@ public final class Jdi {
     return status(false, false, false, false);
   }
 
-  static String drain() {
-    StringBuilder b = new StringBuilder("{\"events\":[");
+  static String slotObject(String token) {
+    for (ReferenceType type : vm.classesByName("dev.mchd.bridge.SlotComponents")) {
+      if (!(type.getValue(type.fieldByName("latest")) instanceof ObjectReference snapshot)) continue;
+      ReferenceType layout = snapshot.referenceType();
+      StringReference id = (StringReference) snapshot.getValue(layout.fieldByName("token"));
+      if (!token.equals(id.value())) continue;
+      ObjectReference weak = (ObjectReference) snapshot.getValue(layout.fieldByName("stack"));
+      if (weak == null) return "null"; // Empty slots share a singleton; never match its writes.
+      ObjectReference stack = (ObjectReference) weak.getValue(weak.referenceType().fieldByName("referent"));
+      if (stack == null) throw new IllegalStateException("Sampled stack was collected before drain");
+      return q(Long.toString(stack.uniqueID()));
+    }
+    throw new IllegalStateException("Slot observation superseded or bridge incompatible");
+  }
+
+  static String drain(String token) {
+    StringBuilder b = new StringBuilder("{");
+    if (token != null) b.append("\"slotObject\":").append(slotObject(token)).append(',');
+    b.append("\"events\":[");
     int n = 0;
     while (!traceEvents.isEmpty()) {
       if (n++ > 0) b.append(',');

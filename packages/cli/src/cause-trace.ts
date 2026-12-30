@@ -3,6 +3,7 @@ import type { ScenarioCallStep } from '@mc-headless-debug/protocol';
 import { z } from 'zod';
 import { correlate, type planCause } from './cause-plan.js';
 import { debugJvm } from './debug.js';
+import { drained } from './write-window.js';
 import { observe } from './interaction.js';
 import { inquiry } from './inquiry-budget.js';
 import type { Trace } from './investigation-trace.js';
@@ -10,30 +11,6 @@ import { writeJson } from './sessions.js';
 import type { TargetOptions } from './target.js';
 
 type Plan = Awaited<ReturnType<typeof planCause>>;
-const location = z.object({
-  className: z.string(),
-  method: z.string(),
-  line: z.int(),
-  source: z.string().optional(),
-});
-const event = z.object({
-  id: z.string(),
-  hit: location.extend({ reason: z.string(), thread: z.string() }),
-  write: z
-    .object({
-      className: z.string(),
-      field: z.string(),
-      before: z.string(),
-      after: z.string(),
-      object: z.string().optional(),
-    })
-    .optional(),
-  stack: z.array(location),
-  tick: z.int().optional(),
-  frame: z.int().optional(),
-  renderedMs: z.number().optional(),
-});
-const drained = z.object({ events: z.array(event), overflow: z.boolean() });
 const breakpoint = z.object({ id: z.string(), bound: z.boolean(), error: z.string().optional() });
 const debuggerState = z.object({ paused: z.boolean(), breakpoints: z.array(breakpoint) });
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -56,7 +33,7 @@ export async function traceWrites(
   const chain: Record<string, unknown>[] = [];
   const guards: Record<string, Trace['expected']>[] = [];
   const eventsFile = join(directory, 'events.json');
-  const gaps: z.output<typeof event>[] = [];
+  const gaps: z.output<typeof drained>['events'][number][] = [];
   let overflow = false,
     writes = 0,
     directWrites = 0;

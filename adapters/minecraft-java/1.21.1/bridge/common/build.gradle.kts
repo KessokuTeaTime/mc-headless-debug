@@ -24,6 +24,7 @@ tasks.compileJava {
         sharedBridge.resolve("ClientEntities.java"),
         sharedBridge.resolve("FrameBurst.java"),
         sharedBridge.resolve("FrameTarget.java"),
+        sharedBridge.resolve("SlotComponents.java"),
         sharedBridge.resolve("VirtualClock.java"),
         sharedBridge.resolve("SavedWorld.java"),
         sharedBridge.resolve("WorldCheckpoint.java"),

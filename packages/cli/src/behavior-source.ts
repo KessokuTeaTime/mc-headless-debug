@@ -165,7 +165,7 @@ function mixinTarget(code: string): string | undefined {
   if (end < 0) return undefined;
   const body = code.slice(open + 1, end);
   return (
-    body.match(/\b(?:value\s*=\s*)?([\w.$]+)\s*(?:\.class|::class)/)?.[1] ??
+    body.match(/\b(?:value\s*=\s*)?([\w.$]+)\s*(?:\.class|::class)\b/)?.[1] ??
     body.match(/\btargets?\s*=\s*"([\w.$/]+)"/)?.[1]?.replaceAll('/', '.')
   );
 }
@@ -232,7 +232,7 @@ function annotationMethods(body: string): string[] {
   }
   return [...value.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
     .map(match => match[1]!)
-    .filter(selector => /^[\w$]+$/.test(selector.split('(')[0]!));
+    .filter(selector => /^(?:[\w$]+|<init>|<clinit>)$/.test(selector.split('(')[0]!));
 }
 
 function isFadeAnimation(source: SourceFile): boolean {

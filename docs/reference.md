@@ -300,7 +300,26 @@ mchd wait worldReady --session coop --target bob
 mchd session stop coop
 ```
 
-Use `--username` when the target is not a valid offline player name. Once both players have opened the same container, `mchd compare alice bob --session coop` reports mismatched shared slot indices, item IDs and counts, excluding personal inventories. It does not compare item components or establish that two screens belong to the same block.
+Use `--username` when the target is not a valid offline player name. Once both players have opened the same container, `mchd compare alice bob --session coop` compares item IDs and counts by shared slot index, excluding personal inventories. It cannot establish that two screens belong to the same block.
+
+```sh
+mchd compare alice bob --session coop --components --timeout-ms 3000
+mchd compare alice bob --session coop --components --server-block 0,65,0
+mchd watch container alice bob --session coop --components --server-block 0,65,0 --stop-on recovery
+mchd network experiment --session coop --target bob --server-block 0,65,0 --slot 4 --profiles normal,slow,lossy --repeat 5
+```
+
+`--components` also compares fingerprints of persistent item component patches, such as damage or a custom name. `changedComponents` maps slot indices to differing patch keys. This excludes client-local defaults and transient data. A missing component response is an error; restart old clients with the updated bridge.
+
+By default one sample is taken. `--timeout-ms` (0–60000) retries mismatches until the first matching sample or the retry budget expires. It does not cap the duration of an individual RPC. `equal`, `differences` and each client's `clocks` describe the final sample. After a retry, `firstMismatch` retains the first observed difference and clocks, even on success. `samples` and `elapsedMs` describe the whole comparison. Clients are sampled concurrently, not atomically: a transient difference does not establish network loss or the exact tick of a write.
+
+Use `components: true` and `timeoutMs` in `minecraft_compare` or a suite step such as `compare: {kind: container, targets: [alice, bob], components: true, timeoutMs: 3000}`.
+
+`network experiment` requires an English dedicated test server, Docker netem and an open disposable single chest. Reserve the empty slot exclusively: the experiment writes increasing stone counts and clears the probe on completion. Do not run concurrent shaping or interact with the chest. Existing custom root queues are not replaced. Profiles shape client egress (normal 0 ms, slow 150 ± 25 ms, lossy 80 ms with 2% loss). Times in ms include command dispatch, polling, rendering and bridge transport, not just game packets. `null` means no matching observation within `--timeout-ms` (default 5000); nearest-rank percentiles exclude timeouts. Use 1–20 trials per profile. After a forced kill, reset shaping and inspect the slot manually.
+
+Run `watch container` in a parallel process while both screens stay open. `--duration-ms` defaults to 30000 (max 300000); `--interval-ms` adds 250 ms between samples by default (100–10000). `--stop-on` accepts `duration` (default), `mismatch` or `recovery` (first equal sample after a mismatch). `minecraft_watch_container` accepts the same settings in camelCase. The first client's artifacts contain a unique NDJSON stream with each sampled state and client clocks. The first mismatch includes recent session timeline references and subsequent screenshots or capture errors. Server observations use host time, not server ticks. RPC and screenshot time may exceed the window; short changes between samples can be missed.
+
+`--server-block x,y,z` (`serverBlock: [x,y,z]` in MCP and suites) reads `Items` from the dedicated target named `server` in the overworld after each client sample. Use a loaded single chest or barrel with matching GUI and NBT indices, not a double chest. Requires English vanilla console output. `server.differences` lists each mismatching client against server IDs, counts and, with `--components`, persistent damage only. Other components remain client-to-client comparisons. The server sample is later, not atomic; a mismatch alone cannot prove lag.
 
 In YAML, `target` overrides the CLI default, `parallel` dispatches concurrent calls, `barrier` waits for each target's condition, and `assert: {path: length, equals: 2}` checks a call's result. Concurrent dispatch does not guarantee same-tick execution. The optional `.github/scripts/multiplayer-smoke.mjs <config> <session>` requires a running test server named `server` and modifies its world.
 
@@ -449,18 +468,40 @@ Select evidence by supplying at least one of `session`, `experiment` (HUD experi
 
 The default budget allows six launch attempts, one concurrent game, 200 drained JDI events and 30 minutes. Limits apply per inquiry. Time is checked between launches, actions and strategies; in-flight calls and safe shutdown can overrun. Event batches exceeding the allowance stop analysis, not the JVM at the exact event. Reports under `artifacts/inquiries` distinguish observed evidence, writer locations and hypotheses. A nonzero exit requires review.
 
+## Reproduce a multiplayer count mismatch
+
+Start `watch container` with two clients viewing the same synchronized single chest, `--components --server-block x,y,z --trace-target bob --trace-slot 0 --stop-on duration` and a non-stopping `ItemStack.count` field watch. Keep the chest open for at least two consecutive samples of the same mismatch. `repro` requires a direct write on the observed stack from the server count to the divergent count, a matching reference client, and no trace overflow or eviction. It rejects component-bearing stacks (fingerprints cannot reconstruct data), other server operations and more than 16 writes. Only plain `item replace block ... container.N with item count` commands are reconstructed, not arbitrary recorded commands.
+
+```sh
+mchd repro plan "$WATCH"
+mchd repro reduce "$WATCH" -c bob.yaml --jar server.jar --eula-file ./eula.txt --replace writer.jar
+mchd repro verify "$WATCH" -c bob.yaml --jar server.jar --eula-file ./eula.txt \
+  --replace writer.jar --candidate ./fixed.jar
+```
+
+`WATCH` is the NDJSON file. If moved, add `--timeline path/to/server/timeline.ndjson`. Use a trusted Docker client config with explicit prebuilt `runtime.options.mods` including the suspect JAR. The control uses the other mods. The vanilla server JAR is relative to the project; the candidate and already accepted EULA file are relative to the working directory. Do not supply an active instance config. MCP: `minecraft_repro` with `config` and `request: {action: plan|reduce|verify, file, ...}` (`eulaFile` in JSON).
+
+Each branch creates a fresh server and two clients. The reducer restores and checks all 27 slots between deletion trials within a branch. `minimal.yaml` contains a disposable flat-world setup at 0,65,0 and a one-deletion-minimal sequence of writes, not a copy of the original world. Run it only on a fresh disposable session with the same target names. It asserts the correct final counts, so the original mod should fail. `report.json` includes the trial states and JAR hashes. Only `verified` means the original reproduced both full and reduced inputs and the candidate passed both with matching reference, server and other slots. The verdict concerns these observed chest states, not unrelated mod behavior or the absence of transient glitches.
+
 ## Field writes and fix verification
+
+When tracing a slot, up to 200 unmatched instance writes are retained across drains. If a stack becomes visible later, `drainedSample` links its writer to the original event window. `trace.evicted` counts unmatched events dropped from this lookup. Use `--stop-on duration` to see later changes when the first mismatch is an ordinary propagation delay.
 
 Use `mchd debug watch --class-name net.minecraft.world.entity.player.Inventory --field selected --session demo --target alice` on a JDI-enabled client to suspend at a write. `debug status` separates the writer (`hit`) from the declaring class, field, old and proposed values and instance ID (`write`). The event occurs before assignment. Use `debug stack`, `debug clear` and `debug resume` as for breakpoints. Static fields have no instance ID. A class not yet loaded stays pending until class preparation. Tiny v2 field mappings use the declaring owner.
 
 Add `--trace` to a watch, line or method request to collect hits without an interactive stop. `debug drain` reads and clears the ordered buffer. Automatic traces redact string values and capture up to 24 stack frames per hit. Check `overflow`: an incomplete capture or a full 200-event buffer can leave gaps. Draining re-enables collection. Manual stops are independent. Tracing briefly suspends the JVM and can affect timings.
 
+To correlate container samples with a writer, set a non-stopping `debug watch --trace` on a JDI-enabled client first, then run `mchd watch container alice bob --session coop --components --trace-target bob --stop-on recovery` (`traceTarget` in MCP). This consumes Bob's entire trace buffer; do not drain it concurrently. It does not install or remove probes. Sample 0 preserves old hits separately. Each `jvm` NDJSON record holds events since the prior drain, including stacks and proposed writes. Join by sample and event ID. `firstMismatch.jvm` and `recovery.jvm` summarize writers; `tickOffset` is event tick minus client sample tick when available. A positive offset is later, not a possible cause of that frame. Windows can include unrelated writes or miss earlier causes; inspect adjacent samples and `trace.overflow` before attributing a change.
+
 ```bash
+mchd watch container alice bob --session coop --trace-target bob --trace-slot 0 --source ../Mod
 mchd cause plan actions.yaml --source ../Mod
 mchd cause trace actions.yaml --setup world.yaml --source ../Mod
 mchd cause verify actions.yaml --from path/to/report.json --source ../Mod \
   --replace mod.jar --candidate ../Mod/build/libs/fixed.jar --guards checks.yaml
 ```
+
+For `watch container`, `--trace-slot` (MCP `traceSlot`) filters **writer summaries**, not mismatch detection, by the shared slot's JVM `ItemStack` identity. Arm a non-stopping field probe first, e.g. `debug watch --trace --class-name net.minecraft.class_1799 --field field_8031` for unmapped Fabric 1.21.1. Empty slots have no identity. `direct-write` matches the sampled object, `previous-object` its previous occupant, and `later` a higher tick. Other objects and static writes count as `excluded` and remain in raw events. Without a slot, `stack-match`, `same-tick` and `unattributed` distinguish source matches from timing alone. `--source` indexes a local Gradle mod project once; match runtime namespaces or configure Tiny mappings. `sourceFrames` link class names to files; only a unique `direct-handler` matches an injected handler. A field write can be a constructor, copy or no-op; check `before` and `after` in the event before concluding that a mod changed a value.
 
 Use the same sequential scenario format and final state probe as `investigate`. `plan` reads production Java/Kotlin sources without starting a game. It selects field watches and mutation methods from the final assertion and inputs; not all state has a single backing field. `trace` and `verify` need a trusted, local client and explicit prebuilt `runtime.options.mods`. `trace` also supports `bridgeOnly`. `--setup` creates the checkpoint world; alternatively, `--from` reuses a retained `investigate` or `cause` report with the same target, config, snapshot and original JARs. Without either, branches start at the menu. Only the disposable branches enable JDI automatically. Keep rendering enabled for screenshots.
 

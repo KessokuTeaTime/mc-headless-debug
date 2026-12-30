@@ -37,6 +37,7 @@ export { investigate, investigationSchema } from './investigate.js';
 export { conflict } from './conflict-run.js';
 export { verifyConflict } from './verify-conflict.js';
 export { cause, causeSchema } from './cause.js';
+export { repro, reproSchema } from './repro.js';
 export { inquire, inquirySchema } from './inquiry.js';
 export {service,serviceSchema} from './service.js';
 export { iterationSchema } from './iteration.js';
@@ -44,7 +45,7 @@ export { health, type ServiceHealth } from './service-health.js';
 export { recording } from './recording.js';
 export { runRuntime } from './runtime.js';
 export { runScenario, runScenarioFile } from './scenario-runner.js';
-export { act, actionSchema, observe, waitForGame, compareContainers } from './interaction.js';
+export { act, actionSchema, observe, waitForGame, compareContainers, containerOptions, watchContainer, watchOptions } from './interaction.js';
 export {
   createSession,
   destroySession,

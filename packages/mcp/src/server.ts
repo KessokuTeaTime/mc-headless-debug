@@ -7,12 +7,14 @@ import { z } from 'zod';
 import { rpcMethodSchema } from '@mc-headless-debug/protocol';
 import {
   createSession, getClientStatus, listSessions, readProjectConfig, readTargetConfig, RpcClient,
-  startClient, stopClient, stopSession, observe, actionSchema, act, waitForGame, runScenarioFile, compareContainers,
+  startClient, stopClient, stopSession, observe, actionSchema, act, waitForGame, runScenarioFile, compareContainers, containerOptions,
+  watchContainer, watchOptions,
   control, controlSchema, readTimeline, snapshot, forkSnapshot, investigate, investigationSchema, recording, debugJvm, debugSchema,
   regress, regressionSchema, network, networkSchema, consistency, consistencySchema,
   explain, explainSchema,
   conflict, verifyConflict,
   lab, labSchema, behavior, behaviorSchema, cause, causeSchema,
+  repro, reproSchema,
   inquire, inquirySchema,
   initializeProject, initSchema, smoke, probe, probeSchema, onboard, onboardSchema,
   focus, focusSchema,
@@ -293,9 +295,16 @@ server.registerTool('minecraft_scenario', {
   await runScenarioFile(file, options, line => steps.push(line));
   return { content: [{ type: 'text', text: steps.join('\n') }] };
 });
+server.registerTool('minecraft_watch_container', {
+  description: 'Sample shared slots and save NDJSON plus mismatch screenshots. traceTarget drains that client’s JDI buffer; traceSlot filters by stack identity and source indexes a local mod project.',
+  inputSchema: { config: targetSchema.config, session: z.string(), targets: z.array(z.string()).min(2), ...watchOptions.shape }
+}, async ({ targets, ...options }) => ({
+  content: [{ type: 'text', text: JSON.stringify(await watchContainer(options, targets)) }]
+}));
+
 server.registerTool('minecraft_compare', {
-  description: 'Compare shared slot indices, item IDs and counts on open containers, excluding player inventory.',
-  inputSchema: { config: targetSchema.config, session: z.string(), targets: z.array(z.string()).min(2) }
+  description: 'Compare shared slots, optionally including persistent item component patches. Retry mismatches with timeoutMs and retain the first difference.',
+  inputSchema: { config: targetSchema.config, session: z.string(), targets: z.array(z.string()).min(2), ...containerOptions.shape }
 }, async ({ targets, ...options }) => ({
   content: [{ type: 'text', text: JSON.stringify(await compareContainers(options, targets)) }]
 }));
@@ -391,6 +400,14 @@ server.registerTool('minecraft_inquire', {
 },async options=>{
   const result=await inquire(options);
   return {isError:'passed' in result&&!result.passed,content:[{type:'text',text:JSON.stringify(result)}]};
+});
+
+server.registerTool('minecraft_repro', {
+  description: 'Plan a recorded chest count failure offline. Reduce or verify launches a disposable Docker server and two clients per branch with trusted JARs and an existing accepted eula.txt.',
+  inputSchema: { config: targetSchema.config, request: reproSchema }
+}, async ({ config, request }) => {
+  const result = await repro(config, request);
+  return { isError: 'passed' in result && !result.passed, content: [{ type: 'text', text: JSON.stringify(result) }] };
 });
 
 server.registerTool('minecraft_cause', {

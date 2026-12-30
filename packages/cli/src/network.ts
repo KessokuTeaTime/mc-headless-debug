@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { waitForGame } from './interaction.js';
+import { observe, waitForGame } from './interaction.js';
+import { RpcClient } from './rpc-client.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import {assertLease} from './service-lease.js';
 import { getClientStatus, startClient, stopClient } from './sessions.js';
 import { readTargetConfig, type TargetOptions } from './target.js';
@@ -98,4 +100,82 @@ export async function network(options: TargetOptions, input: z.input<typeof netw
     await runTc(container, image, netemArguments(spec), false);
   }
   return { session, target, action: spec.action };
+}
+
+const profiles = {
+  normal: { delayMs: 0 },
+  slow: { delayMs: 150, jitterMs: 25 },
+  lossy: { delayMs: 80, lossPercent: 2 }
+};
+
+export function latencyStats(times: (number | null)[]) {
+  const sorted = times.filter(t => t !== null).sort((a, b) => a - b);
+  const percentile = (p: number) => sorted[Math.ceil(sorted.length * p) - 1] ?? null;
+  return { times, timeoutRate: (times.length - sorted.length) / times.length,
+    p50: percentile(.5), p95: percentile(.95), max: percentile(1) };
+}
+
+export async function experiment(options: TargetOptions, input: unknown) {
+  const spec = z.strictObject({
+    serverBlock: z.array(z.int32()).length(3), slot: z.int().min(0).max(26),
+    profiles: z.array(z.enum(['normal','slow','lossy'])).min(1).max(3).default(['normal','slow','lossy']),
+    repeat: z.int().min(1).max(20).default(5), timeoutMs: z.int().min(1).max(30000).default(5000)
+  }).parse(input);
+  const { session, target } = selected(options);
+  const record = await getClientStatus(await readTargetConfig({ config: options.config }), session, target);
+  const instance = await readTargetConfig(options);
+  if (!record.connect || record.status !== 'ready' || !['docker','macos'].includes(instance.runtime.backend)) throw new Error('Expected a connected Docker test client');
+  await assertLease(dirname(record.config));
+  const container = containerName(record.config);
+  const image = z.string().regex(/^[a-z0-9][a-zA-Z0-9._/:@-]*$/).default(NETEM_IMAGE).parse(instance.runtime.options.netemImage);
+  const server = await RpcClient.fromEndpoint((await readTargetConfig({ ...options, target: 'server' })).endpoint);
+  const block = spec.serverBlock.join(' ');
+  const slot = `block ${block} container.${spec.slot}`;
+  const read = async () => {
+    const value = (await observe(options)).gui.slots?.find(s => s.index === spec.slot && s.playerInventory === false);
+    if (!value) throw new Error('Keep the test chest open');
+    return value;
+  };
+  if (!(await read()).empty) throw new Error('Reserve an empty probe slot');
+  const results = [];
+  let count = 0;
+  const replace = async (next: number) => {
+    const guard = count ? `if items ${slot} minecraft:stone` : `unless items ${slot} *`;
+    const item = next ? `minecraft:stone ${next}` : 'air';
+    const lines = await server.call('server.command', { command: `execute ${guard} run item replace ${slot} with ${item}` });
+    if (!z.array(z.string()).parse(lines).some(line => line.includes('Replaced a slot'))) throw new Error('Probe slot changed or server command failed');
+    count = next;
+  };
+  try {
+    for (const name of spec.profiles) {
+      const shaping = profiles[name];
+      const args = netemArguments({ action: 'apply', ...shaping });
+      args[1] = 'add'; // Never replace an existing custom root qdisc.
+      await runTc(container, image, args, false);
+      const times: (number | null)[] = [];
+      try {
+        for (let i = 0; i < spec.repeat; i++) {
+          const start = performance.now();
+          await replace(count + 1);
+          let time = null;
+          while (performance.now() - start < spec.timeoutMs) {
+            const value = await read();
+            const elapsed = performance.now() - start;
+            if (value.item === 'minecraft:stone' && value.count === count) {
+              if (elapsed <= spec.timeoutMs) time = Math.round(elapsed);
+              break;
+            }
+            await delay(50);
+          }
+          times.push(time);
+        }
+      } finally {
+        await runTc(container, image, ['qdisc','del','dev','eth0','root'], true);
+      }
+      results.push({ name, shaping, ...latencyStats(times) });
+    }
+  } finally {
+    if (count) await replace(0);
+  }
+  return { session, target, ...spec, results };
 }

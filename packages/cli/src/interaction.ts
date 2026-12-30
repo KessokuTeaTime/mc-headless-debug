@@ -5,6 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Command } from 'commander';
 import { z } from 'zod';
 import { RpcClient } from './rpc-client.js';
+import { authority } from './container-authority.js';
+import { readTimeline } from './timeline.js';
+import { drainWindow, PendingWrites, writerSources } from './write-window.js';
 import { getClientStatus } from './sessions.js';
 import { readTargetConfig, type TargetOptions } from './target.js';
 
@@ -24,13 +27,17 @@ const frameSchema = z.object({
 });
 const LATEST_OBSERVATION = 'latest-observation.json';
 
-export async function observe(options: TargetOptions & { screenshot?: boolean | undefined }) {
+export async function observe(options: TargetOptions & { screenshot?: boolean | undefined; components?: boolean | undefined; traceSlot?: number | undefined }) {
   const { endpoint, artifacts, runtime } = await readTargetConfig(options);
   const client = await RpcClient.fromEndpoint(endpoint);
   const id = randomUUID();
   const name = `observation-${id}.png`;
   const { gui, input, lifecycle, screenshot, crosshair } = frameSchema.parse(
-    await client.call('gui.observe', options.screenshot ? { name } : {})
+    await client.call('gui.observe', {
+      ...(options.screenshot ? { name } : {}),
+      ...(options.components ? { components: true } : {}),
+      ...(options.traceSlot !== undefined ? { traceSlot: options.traceSlot } : {})
+    })
   );
   const observation: {
     observedAt: string; gui: typeof gui; input: typeof input; lifecycle: typeof lifecycle;
@@ -129,25 +136,164 @@ export async function act(options: TargetOptions, request: unknown) {
   return result;
 }
 
-export async function compareContainers(options: TargetOptions, targets: string[]) {
+export const containerOptions = z.object({
+  serverBlock: z.array(z.int32()).length(3).optional(),
+  components: z.boolean().optional(),
+  timeoutMs: z.int().min(0).max(60_000).optional()
+});
+const sharedSlot = z.object({ index: z.int().nonnegative(), item: z.string(), count: z.int().nonnegative() });
+const componentSlot = sharedSlot.extend({ components: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/)) });
+type SharedSlot = z.infer<typeof sharedSlot> & Partial<Pick<z.infer<typeof componentSlot>, 'components'>>;
+
+async function containerSample(options: TargetOptions, targets: string[], components: boolean, block?: number[], history?: z.output<typeof watchOptions>) {
+  const contents = await Promise.all(targets.map(async target => {
+    const traceSlot = history?.traceTarget === target ? history.traceSlot : undefined;
+    const { gui, lifecycle } = await observe({ ...options, target, components, traceSlot });
+    const slots = new Map<number, SharedSlot>();
+    for (const raw of gui.slots ?? []) {
+      if (raw.playerInventory !== false) continue;
+      if (components && raw.components === undefined) {
+        throw new Error(`Missing component evidence for ${target}; restart with a compatible bridge`);
+      }
+      const slot = (components ? componentSlot : sharedSlot).parse(raw);
+      if (slots.has(slot.index)) throw new Error(`Duplicate slot ${slot.index} for ${target}`);
+      slots.set(slot.index, slot);
+    }
+    if (!slots.size) throw new Error(`No shared container slots visible for ${target}`);
+    if (traceSlot !== undefined && (!slots.has(traceSlot) || !z.uuid().safeParse(gui.slotToken).success)) {
+      throw new Error(`Missing shared slot ${traceSlot} identity on ${target}; check slot and bridge version`);
+    }
+    return { slots, tick: lifecycle.tick, frame: lifecycle.frame, token: gui.slotToken as string | undefined };
+  }));
+  const clocks = Object.fromEntries(targets.map((target, i) => {
+    const { tick, frame } = contents[i]!;
+    return [target, { tick, frame }];
+  }));
+  const indices = new Set(contents.flatMap(row => [...row.slots.keys()]));
+  const differences = [];
+  const changedComponents: Record<number, string[]> = {};
+  for (const index of indices) {
+    const slots = contents.map(row => row.slots.get(index));
+    const first = slots[0];
+    if (components) {
+      const keys = new Set(slots.flatMap(slot => Object.keys(slot?.components ?? {})));
+      const changed = [...keys].filter(key => slots.some(s => s?.components?.[key] !== first?.components?.[key]));
+      if (changed.length) changedComponents[index] = changed.sort();
+    }
+    if (changedComponents[index] || slots.some(s => s?.item !== first?.item || s?.count !== first?.count)) {
+      differences.push(Object.fromEntries(targets.map((target, n) => [target, slots[n] ?? null])));
+    }
+  }
+  const server = block ? await authority(options, block, targets, contents, components) : undefined;
+  return { equal: !differences.length && !server?.differences.length, clocks, differences,
+    ...(history ? { slots: Object.fromEntries(targets.map((target, i) => [target, [...contents[i]!.slots.values()]])) } : {}),
+    ...(history?.traceTarget ? { token: contents[targets.indexOf(history.traceTarget)]?.token } : {}),
+    ...(server ? { server } : {}), ...(components ? { changedComponents } : {}) };
+}
+
+export async function compareContainers(options: TargetOptions & z.input<typeof containerOptions>, targets: string[]) {
   if (!options.session || new Set(targets).size !== targets.length || targets.length < 2) {
     throw new Error('Compare at least two distinct clients in one session');
   }
-  const contents = await Promise.all(targets.map(async target => {
-    const { gui } = await observe({ ...options, target });
-    const shared = gui.slots?.filter(slot => slot.playerInventory === false);
-    if (!shared?.length) throw new Error(`No shared container slots visible for ${target}`);
-    return shared.map(slot => ({ index: slot.index, item: slot.item, count: slot.count }));
-  }));
-  const differences = [];
-  const length = Math.max(...contents.map(slots => slots.length));
-  for (let i = 0; i < length; i++) {
-    const first = contents[0]![i];
-    if (contents.some(slots => slots[i]?.index !== first?.index || slots[i]?.item !== first?.item || slots[i]?.count !== first?.count)) {
-      differences.push(Object.fromEntries(targets.map((target, n) => [target, contents[n]![i] ?? null])));
+  const { components = false, timeoutMs = 0, serverBlock } = containerOptions.parse(options);
+  const start = performance.now();
+  let firstMismatch;
+  for (let samples = 1; ; samples++) {
+    const sample = await containerSample(options, targets, components, serverBlock);
+    const elapsedMs = Math.floor(performance.now() - start);
+    if (sample.equal || elapsedMs >= timeoutMs) {
+      return { targets, ...sample, samples, elapsedMs, ...(firstMismatch ? { firstMismatch } : {}) };
     }
+    firstMismatch ??= { ...sample, elapsedMs };
+    await delay(Math.min(150, timeoutMs - elapsedMs));
   }
-  return { targets, equal: differences.length === 0, differences };
+}
+
+export const watchOptions = containerOptions.omit({ timeoutMs: true }).extend({
+  traceTarget: z.string().min(1).optional(),
+  traceSlot: z.int().nonnegative().optional(),
+  source: z.string().min(1).optional(),
+  durationMs: z.int().min(1).max(300000).default(30000),
+  intervalMs: z.int().min(100).max(10000).default(250),
+  stopOn: z.enum(['mismatch', 'recovery', 'duration']).default('duration')
+});
+
+export async function watchContainer(options: TargetOptions & z.input<typeof watchOptions>, targets: string[]) {
+  if (!options.session || targets.length < 2 || new Set(targets).size !== targets.length) throw new Error('Watch requires distinct clients in one session');
+  const settings = watchOptions.parse(options);
+  const trace = settings.traceTarget;
+  if (trace && !targets.includes(trace)) throw new Error('Trace target must be a watched client');
+  if (!trace && (settings.traceSlot !== undefined || settings.source)) throw new Error('Slot or source tracing requires --trace-target');
+  const sources = settings.source ? await writerSources(settings.source) : undefined;
+  const { artifacts } = await readTargetConfig({ ...options, target: targets[0]! });
+  await mkdir(artifacts, { recursive: true });
+  const evidence = join(artifacts, `container-${randomUUID()}.ndjson`);
+  const file = await open(evidence, 'wx');
+  const write = (event: unknown) => file.writeFile(JSON.stringify(event) + '\n');
+  const start = performance.now();
+  let samples = 0, firstMismatch, recovery;
+  let reason = 'duration';
+  try {
+    await write({ event: 'start', session: options.session, targets, settings, recordedAt: new Date().toISOString() });
+    let overflow = false;
+    let writes = 0;
+    let previous: string | null | undefined;
+    let excluded = 0;
+    const pending = settings.traceSlot === undefined ? undefined : new PendingWrites();
+    const capture = async (sample: number, tick?: number, token?: string) => {
+      if (!trace) return;
+      const context = { token, previous, sources };
+      const window = await drainWindow({ config: options.config, session: options.session, target: trace }, sample, tick, context);
+      const resolved = sample && pending ? pending.match(sample, window, tick, context) : [];
+      if (resolved.length) {
+        window.writers.unshift(...resolved);
+        excluded -= resolved.length;
+      }
+      previous = window.slotObject;
+      await write({ event: 'jvm', ...window });
+      overflow ||= window.overflow;
+      if (sample) {
+        writes += window.writers.length;
+        excluded += window.excluded;
+      }
+      return { target: trace, overflow: window.overflow, writers: window.writers, slotObject: window.slotObject, excluded: window.excluded };
+    };
+    // Preserve pre-existing events separately rather than blaming them on sample one.
+    await capture(0);
+    do {
+      const { token, ...sample } = await containerSample(options, targets, !!settings.components, settings.serverBlock, settings);
+      const stamp = { sample: ++samples, elapsedMs: Math.round(performance.now() - start), recordedAt: new Date().toISOString() };
+      await write({ event: 'sample', ...stamp, ...sample });
+      const jvm = trace ? await capture(samples, sample.clocks[trace]?.tick, token) : undefined;
+      if (!sample.equal && !firstMismatch) {
+        const screenshots = await Promise.all(targets.map(async target => {
+          try {
+            const frame = await observe({ ...options, target, screenshot: true });
+            return { target, path: frame.screenshot, observedAt: frame.observedAt, clock: frame.lifecycle };
+          } catch (error) { return { target, error: String(error) }; }
+        }));
+        const timeline = (await readTimeline({ config: options.config, session: options.session }, 100))
+          .filter(row => targets.includes(row.target ?? '') || row.target === 'server')
+          .map(({ id, target, recordedAt, method, status }) => ({ id, target, recordedAt, method, status }));
+        const { slots, ...difference } = sample;
+        firstMismatch = { ...stamp, ...difference, screenshots, timeline, jvm };
+        await write({ event: 'mismatch', ...firstMismatch });
+        if (settings.stopOn === 'mismatch') { reason = 'mismatch'; break; }
+      } else if (sample.equal && firstMismatch && !recovery) {
+        recovery = { ...stamp, jvm };
+        await write({ event: 'recovery', ...recovery });
+        if (settings.stopOn === 'recovery') { reason = 'recovery'; break; }
+      }
+      if (performance.now() - start + settings.intervalMs >= settings.durationMs) break;
+      await delay(settings.intervalMs);
+    } while (performance.now() - start < settings.durationMs);
+    const summary = { samples, reason, ...(trace ? { trace: { target: trace, overflow, writes, excluded, evicted: pending?.evicted } } : {}) };
+    await write({ event: 'end', ...summary });
+    return { evidence, ...summary, firstMismatch, recovery };
+  } catch (error) {
+    await write({ event: 'error', message: String(error) });
+    throw new Error(`Watch failed; see ${evidence}: ${String(error)}`, { cause: error });
+  } finally { await file.close(); }
 }
 
 export function registerInteraction(program: Command): void {
@@ -173,9 +319,21 @@ export function registerInteraction(program: Command): void {
       const config = await readTargetConfig(options);
       print(JSON.parse(await readFile(join(config.artifacts, LATEST_OBSERVATION), 'utf8')));
     });
-  program.command('compare <targets...>').description('Compare shared slot indices, item IDs and counts, excluding personal inventory')
+  const containerCommand = (command: Command) => command
+    .option('--components', 'compare persistent item component patches')
+    .option('--server-block <x,y,z>', 'compare with a single container on server', value => value.split(',').map((part: string) => /^-?\d+$/.test(part) ? Number(part) : NaN))
     .option('-c, --config <file>', 'configuration file', 'mchd.config.yaml')
-    .requiredOption('--session <name>')
+    .requiredOption('--session <name>');
+  containerCommand(program.command('watch').command('container <targets...>'))
+    .option('--trace-target <client>', 'consume existing JDI trace events from one watched client')
+    .option('--trace-slot <index>', 'filter writer summaries by sampled ItemStack identity', Number)
+    .option('--source <project>', 'link Java/Kotlin and Mixin stack frames to a local mod project')
+    .option('--duration-ms <ms>', 'sampling window (default 30000)', Number)
+    .option('--interval-ms <ms>', 'delay between samples (default 250)', Number)
+    .option('--stop-on <event>', 'duration, mismatch or recovery')
+    .action(async (targets, options) => print(await watchContainer(options, targets)));
+  containerCommand(program.command('compare <targets...>').description('Compare shared slots excluding personal inventory'))
+    .option('--timeout-ms <ms>', 'retry mismatches for up to 60000 ms', Number)
     .action(async (targets, options) => print(await compareContainers(options, targets)));
   const actions = program.command('act');
   for (const type of ['click', 'hover']) {

@@ -53,6 +53,13 @@ describe('scenarioSchema', () => {
     })).toThrow();
   });
 
+  it('preserves the case of the block interaction RPC and rejects malformed segments', () => {
+    const scenario = { schemaVersion: 1, name: 'open chest', steps: [{ call: 'player.useBlock' }] };
+    expect(scenarioSchema.parse(scenario).steps[0]).toMatchObject({ call: 'player.useBlock' });
+    for (const call of ['Player.useBlock', 'player.UseBlock', 'player..useBlock', 'player.use Block']) {
+      expect(scenarioSchema.safeParse({ ...scenario, steps: [{ call }] }).success).toBe(false);
+    }
+  });
   it('accepts namespaced adapter calls', () => {
     const scenario = scenarioSchema.parse({
       schemaVersion: 1,

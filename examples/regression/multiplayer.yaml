@@ -4,7 +4,7 @@ steps:
   - target: bob
     network: {action: apply, delayMs: 80, jitterMs: 10, lossPercent: 0.5}
   - compare: {kind: players, targets: [alice, bob], timeoutMs: 5000}
-  - compare: {kind: container, targets: [alice, bob], timeoutMs: 5000}
+  - compare: {kind: container, targets: [alice, bob], components: true, timeoutMs: 5000}
   - target: bob
     network: {action: reset}
   - target: bob
