@@ -480,8 +480,6 @@ Select evidence by supplying at least one of `session`, `experiment` (HUD experi
 
 The default budget allows six launch attempts, one concurrent game, 200 drained JDI events and 30 minutes. Limits apply per inquiry. Time is checked between launches, actions and strategies; in-flight calls and safe shutdown can overrun. Event batches exceeding the allowance stop analysis, not the JVM at the exact event. Reports under `artifacts/inquiries` distinguish observed evidence, writer locations and hypotheses. A nonzero exit requires review.
 
-For intermittent faults add `--repeats 10` to `repro reduce` or `repro verify` (MCP `request.repeats`, 1–30, default 1). Each input, including each deletion, runs that many times with state reset in the same session. `batches` reports counts and `reproductionRate`: complete matches divided by complete, partial and clean runs, or `null` without comparable runs. One complete match suffices to reproduce among comparable runs. Both candidate batches must be entirely clean to verify. This is an observed frequency, not proof of a fix or independent sampling.
-
 ## Replay player gestures
 
 Use an open storage menu in a disposable session. `mchd observe --inventory` reports the carried stack in `gui.cursor`. Use menu indices from `gui.slots`, not screen coordinates or inventory NBT IDs.
@@ -508,9 +506,25 @@ mchd act slot left 1 --session coop --target alice
 
 These are game menu actions, not desktop input or recordings of arbitrary physical clicks. MCP: `minecraft_act` with `action: {type: slot, operation: drag, slots: [1, 2, 3]}`. `record` also exports these actions as `gui.slot` steps.
 
-For automatic reduction use `repro plan`, `reduce` or `verify` with `--observed` on the watch evidence. `--inventory` implies fingerprints. Add `--component-data` for stacks with persistent patches, including personal slots. Keep this evidence private. Start with empty cursors, use only sequential `act slot` gestures (at most 16), and keep the menus open. Do not mix in server writes, other actions or JDI. The final shared-slot divergence must persist as described below. A missing timeline baseline, failed input, overlapping operations or an incomplete action record prevents replay. The watch uses the last 1,000 RPC records per player.
+For automatic reduction use `repro plan`, `reduce` or `verify` with `--observed` on the watch evidence. `--inventory` implies fingerprints. Add `--component-data` for stacks with persistent patches, including personal slots. Keep this evidence private. Start with empty cursors, use only `act slot` gestures (at most 16), and keep the menus open. Do not mix in server writes, other actions or JDI. The final shared-slot divergence must persist as described below. A missing timeline baseline, failed input or an incomplete action record prevents replay. The watch uses the last 1,000 RPC records per player.
+
+An isolated pair of overlapping RPCs from distinct players becomes a `parallel` step. See `evidence.parallel` for the operation IDs. This dispatches both calls together, not necessarily on the same server tick. Same-player overlap and chains of three or more overlapping inputs are rejected.
 
 Replay restores the container and both players' visible inventories, then runs gestures in order with two ticks between them, not at their original wall-clock speed. A deletion must reproduce the full shared and personal outcome to replace the original input. `different-state` means the server and control agree but no longer match the recorded state. Verification checks both players' final personal slots and cursors, not dropped entities, armor or offhand items. The exported YAML clears players' inventories and nearby dropped items; use it only in a disposable world.
+
+## Reproduce intermittent failures
+
+```bash
+mchd repro verify "$WATCH" --observed -c bob.yaml --jar server.jar \
+  --eula-file ./eula.txt --replace writer.jar --candidate ./fixed.jar \
+  --tick-gaps 0,2,5 --repeats 10 --min-hits 2 --delay-ms 80
+```
+
+`reduce` and `verify` accept the same experiment settings (MCP `request.tickGaps`, `repeats`, `minHits`, `delayMs`). `--tick-gaps` is for gestures only. Each value runs a separate schedule with that many client ticks between input groups (default 2, zero skips the wait). After a parallel pair both clients wait concurrently. Supply up to eight distinct integers from 0 to 20. `--delay-ms` adds 0–500 ms of Docker egress delay to the subject, including bridge replies, in each branch. This requires the same netem helper as `network apply`. To run an exported YAML separately, apply that delay externally and reset it afterwards.
+
+`--repeats` sets attempts per input per gap, including deletions (default 1; at most 30 attempts per input across gaps). State resets between attempts within a branch, not the JVM. `--min-hits` requires this many complete matches in each reproducing original batch (default 1). A nonzero count below the threshold is inconclusive. Reduction must preserve every reproducing gap. `scenarios` maps those gaps to exported YAML files. Verification requires clean candidate runs at all reproduced gaps for minimal input and all requested gaps for full input; a single candidate fault blocks verification regardless of the threshold.
+
+In `report.json`, each batch's `examples` points to the first zero-based `trials` index for each outcome. `reproductionRate` counts complete matches among complete, partial and clean runs, or `null` without comparable runs. For a wholly clean batch, `iidFailureUpper95` is the one-sided 95% upper bound on failure probability **if** runs were independent and identically distributed. Ten clean runs still give an upper bound of about 26%. Shared session state or systematic timing can invalidate that assumption. Do not pool different schedules or treat `verified` as proof of absence.
 
 ## Replay a component difference
 

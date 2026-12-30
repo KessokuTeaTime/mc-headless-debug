@@ -403,7 +403,7 @@ server.registerTool('minecraft_inquire', {
 });
 
 server.registerTool('minecraft_repro', {
-  description: 'Plan recorded container mismatches offline. Use observed: true for untraced watches, including joint slot failures. Reduce or verify launches a disposable Docker server and two clients per branch with trusted JARs and an existing accepted eula.txt.',
+  description: 'Plan recorded container mismatches offline. Use observed: true for untraced watches. Reduce or verify launches disposable Docker sessions with trusted JARs and an accepted eula.txt. For intermittent faults set repeats per gap, minHits for original replay, tickGaps for gestures and delayMs for subject egress (netem).',
   inputSchema: { config: targetSchema.config, request: reproSchema }
 }, async ({ config, request }) => {
   const result = await repro(config, request);

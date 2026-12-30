@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { readTargetConfig } from '../../packages/cli/dist/index.js';
+import { readTargetConfig, RpcClient } from '../../packages/cli/dist/index.js';
 import { writerConfig } from './slot-writer-smoke.mjs';
 
 // Requires a running, EULA-accepted dedicated test server named server. The
 // disposable flat world and both clients are modified throughout this smoke.
 const [config, session] = process.argv.slice(2);
+const parallel = process.argv.includes('--parallel');
 assert(config && session, 'Pass a bridge-only config and a disposable session');
 const mixinJar = process.env.MCHD_TEST_OBSERVED_MIXIN;
 assert(mixinJar, 'Set MCHD_TEST_OBSERVED_MIXIN to the observed CountMixin dependency');
@@ -172,6 +173,7 @@ try {
   await control('setblock 0 65 0 air');
   await control('setblock 0 65 0 chest');
   await control('item replace block 0 65 0 container.0 with diamond 26');
+  if (parallel) await control('item replace block 0 65 0 container.2 with emerald 8');
   await both(name => call(name, 'wait.ticks', { ticks: 5 }));
   await both(open);
   await both(async name => {
@@ -188,7 +190,11 @@ try {
     (async () => {
       await waitForBaseline(artifacts, previous);
       await gesture('left', [1]);
-      await gesture('right', [0]);
+      if (parallel) {
+        const [alice, bob] = await both(async target => RpcClient.fromEndpoint((await readTargetConfig({ config, session, target })).endpoint));
+        await Promise.all([alice.call('gui.slot', { operation: 'right', slots: [0] }),
+          bob.call('gui.slot', { operation: 'shift', slots: [2] })]);
+      } else await gesture('right', [0]);
       await gesture('left', [1]);
     })()
   ]);
@@ -203,11 +209,13 @@ try {
     assert.deepEqual(difference.mismatched.map(value => [value.target, value.actual?.count]), [['bob', 14]]);
   }
   const end = records.findLast(record => record.event === 'end');
-  assert.deepEqual(end?.gestures?.map(({ target: name, params }) => [name, params.operation, params.slots]), [
-    ['alice', 'left', [1]],
-    ['alice', 'right', [0]],
-    ['alice', 'left', [1]]
-  ]);
+  const actions = end.gestures.map(({ target: name, params }) => [name, params.operation, params.slots]);
+  if (parallel) {
+    assert(end.gestures[2].startedAt < end.gestures[1].recordedAt, 'RPCs did not overlap');
+    assert.deepEqual(actions.splice(1, 2).sort(), [['alice', 'right', [0]], ['bob', 'shift', [2]]]);
+    assert.equal(divergent.personal.bob.find(s => s.item === 'minecraft:emerald')?.count, 8);
+  } else assert.deepEqual(actions.splice(1, 1), [['alice', 'right', [0]]]);
+  assert.deepEqual(actions, [['alice', 'left', [1]], ['alice', 'left', [1]]]);
   console.log(`Gesture evidence: ${report.evidence}`);
 } finally {
   const stopped = await Promise.allSettled(players.map(name => run('client', 'stop', name)));

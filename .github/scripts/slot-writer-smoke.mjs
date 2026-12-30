@@ -8,7 +8,8 @@ import { readTargetConfig } from '../../packages/cli/dist/index.js';
 const source = fileURLToPath(new URL('../fixtures/slot-writer/', import.meta.url));
 
 // Only Bob gets the diagnostic Mixin. Keep the same project/session paths as Alice.
-export async function writerConfig(config, mixinJar, debug) {
+export async function writerConfig(config, mixinJar, debug, intermittent = false) {
+  const mixin = intermittent ? 'IntermittentCountMixin' : 'CountMixin';
   const project = await readTargetConfig({ config });
   assert.equal(project.runtime.adapter, 'minecraft-java/1.21.1/fabric');
   assert.equal(project.runtime.options.bridgeOnly, true);
@@ -16,11 +17,11 @@ export async function writerConfig(config, mixinJar, debug) {
   const classes = join(out, 'classes');
   await mkdir(classes);
   execFileSync('javac', ['--release', '21', '-proc:none', '-g', '-cp', resolve(mixinJar), '-d', classes,
-    join(source, 'src/main/java/dev/mchd/fixture/CountMixin.java')]);
+    join(source, `src/main/java/dev/mchd/fixture/${mixin}.java`)]);
   await writeFile(join(classes, 'fabric.mod.json'), JSON.stringify({ schemaVersion: 1, id: 'slot_writer',
     version: '1.0.0', environment: 'client', mixins: ['slot-writer.mixins.json'] }));
   await writeFile(join(classes, 'slot-writer.mixins.json'), JSON.stringify({ required: true, minVersion: '0.8',
-    package: 'dev.mchd.fixture', compatibilityLevel: 'JAVA_21', client: ['CountMixin'], injectors: { defaultRequire: 1 } }));
+    package: 'dev.mchd.fixture', compatibilityLevel: 'JAVA_21', client: [mixin], injectors: { defaultRequire: 1 } }));
   const jar = join(out, 'writer.jar');
   execFileSync('jar', ['cf', jar, '-C', classes, '.']);
   const path = join(out, 'config.json');

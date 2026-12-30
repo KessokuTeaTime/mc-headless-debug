@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { scenarioSchema, scenarioTargetSchema } from '@mc-headless-debug/protocol';
+import { scenarioCallStepSchema, scenarioSchema, scenarioTargetSchema, type Scenario } from '@mc-headless-debug/protocol';
 import { z } from 'zod';
 import { componentArgument, componentData } from './component-data.js';
 import { slotFlow } from './slot-flow.js';
@@ -160,19 +160,21 @@ async function observedCapture(file: string) {
   const diff = failure.server.differences.reduce((a, b) => a.index < b.index ? a : b);
   const subject = diff.mismatched[0]!.target;
   const evidence = { kind: 'observed' as const, samples: last.sample - failure.sample + 1, durationMs: last.elapsedMs - failure.elapsedMs };
-  let previous = initial.recordedAt;
+  let previousStart = Date.parse(initial.recordedAt);
   const ids = new Set<string>();
   for (const action of gestures) {
     if (!start.targets.includes(action.target) || ids.has(action.id) || action.params.slots.some(i => i >= size + 36)) {
       throw new Error('Invalid player, slot or duplicate gesture');
     }
-    if (action.startedAt < previous || action.recordedAt < action.startedAt || action.recordedAt > failure.recordedAt) {
-      throw new Error('Overlapping player input or operation outside the recorded trigger window');
+    const from = Date.parse(action.startedAt), to = Date.parse(action.recordedAt);
+    if (from < previousStart || to < from || to > Date.parse(failure.recordedAt)) {
+      throw new Error('Unordered player input or operation outside the recorded trigger window');
     }
-    previous = action.recordedAt;
+    previousStart = from;
     ids.add(action.id);
   }
-  return { start, initial, failure, subject, slot: diff.index, hits: [], evidence, through: last.recordedAt, gestures };
+  const parallel = gestureGroups(gestures).filter(group => group.length > 1).map(group => group.map(g => g.id));
+  return { start, initial, failure, subject, slot: diff.index, hits: [], evidence: { ...evidence, parallel }, through: last.recordedAt, gestures };
 }
 
 async function tracedCapture(file: string) {
@@ -306,7 +308,39 @@ export function replacement(value: Plan['expected']) {
   return `item replace block ${Math.floor(value.index / 27)} 65 0 container.${value.index % 27} with ${value.item}${componentArgument(value.components)}${value.count ? ` ${value.count}` : ''}`;
 }
 
-export function chestScenario(plan: Plan, actions?: Actions) {
+type Gesture = z.infer<typeof recordedGesture>;
+
+// Accept only isolated pairs: a chain of overlapping RPCs has no single safe dispatch order.
+function gestureGroups(actions: Actions) {
+  const groups: Gesture[][] = [];
+  let end = -Infinity;
+  for (const action of actions) {
+    if (!('params' in action)) throw new Error('Expected player gestures');
+    if (Date.parse(action.startedAt) < end) {
+      const group = groups.at(-1)!;
+      if (group.length !== 1 || group[0]!.target === action.target) throw new Error('Overlapping inputs require an isolated pair of different players');
+      group.push(action);
+    } else groups.push([action]);
+    end = Math.max(end, Date.parse(action.recordedAt));
+  }
+  return groups;
+}
+
+export function gestureSteps(actions: Actions, gap: number): Scenario['steps'] {
+  const steps: Scenario['steps'] = [];
+  const groups = gestureGroups(actions);
+  for (const [index, group] of groups.entries()) {
+    const calls = group.map(action => scenarioCallStepSchema.parse({ target: action.target, call: 'gui.slot', with: action.params }));
+    steps.push(calls.length === 1 ? calls[0]! : { parallel: calls });
+    if (gap && index + 1 < groups.length) {
+      const waits = group.map(({ target }) => scenarioCallStepSchema.parse({ target, call: 'wait.ticks', with: { ticks: gap } }));
+      steps.push(waits.length === 1 ? waits[0]! : { parallel: waits });
+    }
+  }
+  return steps;
+}
+
+export function chestScenario(plan: Plan, actions?: Actions, gap = 2) {
   const players = [plan.control, plan.subject];
   const server = (command: string) => ({ target: 'server', call: 'server.command', with: { command } });
   const wait = (ticks: number) => ({ parallel: players.map(target => ({ target, call: 'wait.ticks', with: { ticks } })) });
@@ -323,13 +357,10 @@ export function chestScenario(plan: Plan, actions?: Actions) {
       const slot = i < 27 ? `inventory.${i}` : `hotbar.${i - 27}`;
       return [server(`item replace entity ${target} ${slot} with ${s.item}${componentArgument(s.components)} ${s.count}`)];
     })]) : [];
-  const triggers = [];
-  for (const action of actions ?? []) {
-    if ('params' in action) {
-      triggers.push({ target: action.target, call: 'gui.slot', with: action.params },
-        { target: action.target, call: 'wait.ticks', with: { ticks: 2 } });
-    } else triggers.push(server(replacement(action)));
-  }
+  const triggers = inventory ? gestureSteps(actions ?? [], gap) : (actions ?? []).map(action => {
+    if ('params' in action) throw new Error('Expected server writes');
+    return server(replacement(action));
+  });
   const setup = plan.layout.size === 54 ? [server('setblock 1 65 0 air'),
     server('setblock 0 65 0 chest[facing=south,type=right]'), server('setblock 1 65 0 chest[facing=south,type=left]')]
     : [server(`setblock 0 65 0 ${plan.layout.type}`)];

@@ -14,7 +14,8 @@ import { minimizeConflict } from './conflict.js';
 import { readServerSlots } from './container-authority.js';
 import { replayLayout } from './container-layout.js';
 import { observe, waitForGame } from './interaction.js';
-import { chestScenario, extractRepro, replacement, restoreStack, type Actions, type Plan } from './repro-plan.js';
+import { chestScenario, extractRepro, gestureSteps, replacement, restoreStack, type Actions, type Plan } from './repro-plan.js';
+import { network } from './network.js';
 import { componentData } from './component-data.js';
 import { RpcClient } from './rpc-client.js';
 import { runScenario } from './scenario-runner.js';
@@ -23,12 +24,20 @@ import { readTargetConfig } from './target.js';
 
 const path = z.string().min(1);
 const inputs = { file: path, timeline: path.optional(), observed: z.boolean().optional() };
-const launch = { ...inputs, jar: path, eulaFile: path, replace: path, repeats: z.int().min(1).max(30).optional() };
+const launch = { ...inputs, jar: path, eulaFile: path, replace: path, repeats: z.int().min(1).max(30).optional(),
+  minHits: z.int().min(1).max(30).optional(), delayMs: z.int().min(0).max(500).optional(),
+  tickGaps: z.array(z.int().min(0).max(20)).min(1).max(8).refine(gaps => new Set(gaps).size === gaps.length,
+    'Specify distinct tick gaps').optional() };
 export const reproSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('plan'), ...inputs }),
   z.strictObject({ action: z.literal('reduce'), ...launch }),
   z.strictObject({ action: z.literal('verify'), ...launch, candidate: path }),
-]);
+]).superRefine((request, ctx) => {
+  if (request.action === 'plan') return;
+  const repeats = request.repeats ?? 1;
+  if ((request.minHits ?? 1) > repeats) ctx.addIssue({ code: 'custom', message: 'minHits cannot exceed repeats' });
+  if (repeats * (request.tickGaps?.length ?? 1) > 30) ctx.addIssue({ code: 'custom', message: 'At most 30 attempts per input across all tick gaps' });
+});
 
 type Slots = Plan['initial'];
 type Variant = Awaited<ReturnType<typeof variants>>['before'];
@@ -50,20 +59,27 @@ export function classifyReplay(plan: Plan, expected: Slots, state: State, initia
   return matched === plan.mismatches.length ? 'fail' : 'partial';
 }
 
-type Trial = { phase: string; operations: string[]; outcome: ReturnType<typeof classifyReplay>; state: State };
+type Trial = { phase: string; operations: string[]; tickGap: number; outcome: ReturnType<typeof classifyReplay>; state: State };
 
 type Verdict = Trial['outcome'];
 
-export function summarizeReplays(outcomes: Verdict[]) {
+export function summarizeReplays(outcomes: Verdict[], minHits = 1, offset = 0) {
   const counts: Partial<Record<Verdict, number>> = {};
-  for (const value of outcomes) counts[value] = (counts[value] ?? 0) + 1;
+  const examples: Partial<Record<Verdict, number>> = {};
+  for (const [index, value] of outcomes.entries()) {
+    counts[value] = (counts[value] ?? 0) + 1;
+    examples[value] ??= offset + index;
+  }
   // Never accept a deletion based on a mixture of valid and invalid end states.
   const outcome: Verdict = counts.inconclusive || !outcomes.length ? 'inconclusive'
     : counts.regressed ? 'regressed'
     : counts['different-state'] ? (counts['different-state'] === outcomes.length ? 'different-state' : 'inconclusive')
-    : counts.fail ? 'fail' : counts.partial ? 'partial' : 'pass';
+    : counts.fail ? (counts.fail >= minHits ? 'fail' : 'inconclusive') : counts.partial ? 'partial' : 'pass';
   const valid = (counts.pass ?? 0) + (counts.partial ?? 0) + (counts.fail ?? 0);
-  return { outcome, counts, attempts: outcomes.length, reproductionRate: valid ? (counts.fail ?? 0) / valid : null } as const;
+  // One-sided exact upper bound after zero adverse outcomes, assuming independent identical runs.
+  const iidFailureUpper95 = outcome === 'pass' ? 1 - 0.05 ** (1 / outcomes.length) : null;
+  return { outcome, counts, examples, attempts: outcomes.length, iidFailureUpper95,
+    reproductionRate: valid ? (counts.fail ?? 0) / valid : null } as const;
 }
 
 async function replay(config: string, session: string, plan: Plan, directory: string) {
@@ -119,7 +135,7 @@ async function replay(config: string, session: string, plan: Plan, directory: st
     return { outcome: 'inconclusive' as const, state: previous };
   }
   let first = true;
-  return async (actions: Actions) => {
+  return async (actions: Actions, gap: number) => {
     if (inventory && !first) {
       // Closing returns carried stacks. Recreate the menus and both players' inventory
       // before deletion trials, including those that ended mid-drag or after a drop.
@@ -137,12 +153,11 @@ async function replay(config: string, session: string, plan: Plan, directory: st
     const initial = await settle(plan.initial, true);
     if (initial.outcome !== 'pass') throw new Error('Cannot restore the recorded initial chest on both clients');
     const expected = plan.initial.slice();
-    for (const { id, ...action } of actions) {
-      if ('params' in action) {
-        const player = await client(action.target);
-        await player.call('gui.slot', action.params);
-        await player.call('wait.ticks', { ticks: 2 });
-      } else {
+    if (inventory) {
+      await runScenario({ ...setup, steps: gestureSteps(actions, gap) }, undefined, directory, client, () => {});
+    } else {
+      for (const { id, ...action } of actions) {
+        if ('params' in action) throw new Error('Expected server writes');
         await set(action);
         expected[action.index] = action;
       }
@@ -155,6 +170,8 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
   const request = reproSchema.parse(input);
   const plan = await extractRepro(request.file, request.timeline, request.observed);
   if (request.action === 'plan') return plan;
+  if (request.tickGaps && !plan.inventory) throw new Error('Tick gaps require a player gesture capture');
+  const { repeats = 1, minHits = 1, delayMs = 0, tickGaps = [plan.inventory ? 2 : 0] } = request;
   const project = await readProjectConfig(config);
   if (!['docker', 'macos'].includes(project.runtime.backend)) throw new Error('Chest replay requires Docker');
   const { before, after } = await variants(project, request.action === 'verify' ? request : undefined);
@@ -171,8 +188,9 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
   const report = join(directory, 'report.json');
   await writeJson(join(directory, 'plan.json'), plan);
   const trials: Trial[] = [];
-  const repeats = request.repeats ?? 1;
-  const batches: (ReturnType<typeof summarizeReplays> & Pick<Trial, 'phase' | 'operations'>)[] = [];
+  const batches: (ReturnType<typeof summarizeReplays> & Pick<Trial, 'phase' | 'operations' | 'tickGap'>)[] = [];
+  const reproducingGaps: number[] = [];
+  const scenarios: { tickGap: number; file: string }[] = [];
   const sessions: string[] = [];
   let bridge: string | undefined;
   let reduced: Actions | undefined;
@@ -182,7 +200,7 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
       evidence: plan.evidence, subject: plan.subject, control: plan.control, slot: plan.slot, layout: plan.layout,
       componentData: plan.componentData, changedComponents: plan.changedComponents, mismatches: plan.mismatches, flow: plan.flow,
       error, sessions, scenario, original: before.hashes, candidate: after?.hashes, bridge, serverHash,
-      repeats, batches,
+      repeats, minHits, delayMs, tickGaps, reproducingGaps, scenarios, batches,
       operations: plan.actions.length, retained: reduced?.length, trials: trials.map(({ state, ...trial }) => trial) };
     await writeJson(report, { ...result, trials });
     return result;
@@ -194,6 +212,8 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
     const base = launchProject([]);
     const created = await createSession(base, session, 'docker');
     sessions.push(session);
+    const target = { config, session, target: plan.subject };
+    let shaped = false;
     try {
       const game = join(created.directory, 'server', 'game');
       await mkdir(game, { recursive: true });
@@ -213,42 +233,66 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
         if (!installed || (bridge && installed !== bridge) || !isDeepStrictEqual(mods, expected)) throw new Error(`Unexpected JARs for ${target}`);
         bridge = installed;
       }
+      if (delayMs) {
+        await network(target, { action: 'apply', delayMs });
+        shaped = true;
+      }
       const run = await replay(config, session, plan, directory);
-      const trial = async (phase: string, actions: Actions): Promise<Verdict> => {
+      const trial = async (phase: string, actions: Actions, tickGap: number): Promise<Verdict> => {
         const operations = actions.map(a => a.id);
         const outcomes: Verdict[] = [];
+        const offset = trials.length;
         for (let i = 0; i < repeats; i++) {
-          const result = await run(actions);
-          trials.push({ phase, operations, ...result });
+          const result = await run(actions, tickGap);
+          trials.push({ phase, operations, tickGap, ...result });
           outcomes.push(result.outcome);
         }
-        const summary = summarizeReplays(outcomes);
-        batches.push({ phase, operations, ...summary });
+        const summary = summarizeReplays(outcomes, candidate ? 1 : minHits, offset);
+        batches.push({ phase, operations, tickGap, ...summary });
         return summary.outcome;
       };
       if (candidate) {
-        for (const [phase, actions] of [['candidate-minimal', reduced!], ['candidate-full', plan.actions]] as const) {
-          const verdict = await trial(phase, actions);
-          if (verdict !== 'pass') return verdict === 'fail' || verdict === 'partial' ? 'still-failing' : verdict;
+        for (const [phase, actions, gaps] of [['candidate-minimal', reduced!, reproducingGaps], ['candidate-full', plan.actions, tickGaps]] as const) {
+          for (const gap of gaps) {
+            const verdict = await trial(phase, actions, gap);
+            if (verdict !== 'pass') return verdict === 'fail' || verdict === 'partial' ? 'still-failing' : verdict;
+          }
         }
         return 'verified';
       }
-      const baseline = await trial('original-full', plan.actions);
-      if (baseline !== 'fail') return baseline === 'pass' ? 'not-reproduced' : 'inconclusive';
+      for (const gap of tickGaps) {
+        const baseline = await trial('original-full', plan.actions, gap);
+        if (baseline === 'fail') reproducingGaps.push(gap);
+        else if (baseline !== 'pass') return 'inconclusive';
+      }
+      if (!reproducingGaps.length) return 'not-reproduced';
       const subset = (ids: string[]) => plan.actions.filter(a => ids.includes(a.id));
       const minimum = await minimizeConflict(plan.actions.map(a => a.id), async ids => {
-        const verdict = await trial('deletion', subset(ids));
-        // A partial signature proves this deletion no longer reproduces the whole fault.
-        if (verdict === 'partial' || verdict === 'different-state' || (plan.inventory && verdict === 'regressed')) return 'pass';
-        return verdict === 'regressed' ? 'inconclusive' : verdict;
+        const actions = subset(ids);
+        // Retain a deletion only if every timing that triggered the full fault still triggers it.
+        for (const gap of reproducingGaps) {
+          const verdict = await trial('deletion', actions, gap);
+          if (verdict === 'inconclusive' || (!plan.inventory && verdict === 'regressed')) return 'inconclusive';
+          if (verdict !== 'fail') return 'pass';
+        }
+        return 'fail';
       }, 64);
       if (!minimum.minimal) return 'inconclusive';
       reduced = subset(minimum.members);
-      if (await trial('original-minimal', reduced) !== 'fail') return 'inconclusive';
-      scenario = join(directory, 'minimal.yaml');
-      await writeFile(scenario, stringify(chestScenario(plan, reduced)));
+      for (const gap of reproducingGaps) {
+        if (await trial('original-minimal', reduced, gap) !== 'fail') return 'inconclusive';
+      }
+      for (const gap of reproducingGaps) {
+        const file = join(directory, scenario ? `minimal-${gap}t.yaml` : 'minimal.yaml');
+        await writeFile(file, stringify(chestScenario(plan, reduced, gap)));
+        scenario ??= file;
+        scenarios.push({ tickGap: gap, file });
+      }
       return 'reduced';
-    } finally { await destroySession(project, session); }
+    } finally {
+      try { if (shaped) await network(target, { action: 'reset' }); }
+      finally { await destroySession(project, session); }
+    }
   }
   try {
     const result = await branch(before, false);
@@ -266,7 +310,11 @@ export function registerRepro(program: Command) {
       .option('-c, --config <file>', 'subject client project', 'mchd.config.yaml');
     if (action !== 'plan') sub.requiredOption('--jar <file>', 'vanilla dedicated server JAR')
       .requiredOption('--eula-file <file>', 'existing accepted eula.txt')
-      .option('--repeats <n>', 'runs per input, including each deletion (1–30, default 1)', Number)
+      .option('--repeats <n>', 'runs per input per tick gap (1–30, default 1)', Number)
+      .option('--min-hits <n>', 'complete matches required per failing original batch (default 1)', Number)
+      .option('--tick-gaps <ticks>', 'comma-separated player input gaps (0–20 ticks, default 2)',
+        value => value.split(',').map(n => /^\d+$/.test(n) ? Number(n) : NaN))
+      .option('--delay-ms <ms>', 'Docker subject egress delay in both branches (0–500)', Number)
       .requiredOption('--replace <name>', 'subject-only mod JAR basename');
     if (action === 'verify') sub.requiredOption('--candidate <file>', 'replacement JAR');
     sub.action(async (file, { config, ...args }) => {

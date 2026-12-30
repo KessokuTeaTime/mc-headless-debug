@@ -20,9 +20,17 @@ it('counts complete signatures without treating intermittent or partial candidat
   expect(summarizeReplays(['inconclusive', 'pass']).outcome).toBe('inconclusive');
   expect(summarizeReplays(['regressed', 'fail']).outcome).toBe('regressed');
   expect(summarizeReplays(['different-state']).reproductionRate).toBeNull();
+  expect(summarizeReplays(['pass', 'fail'], 2, 8)).toMatchObject({ outcome: 'inconclusive', examples: { pass: 8, fail: 9 }, iidFailureUpper95: null });
+  expect(summarizeReplays(['fail', 'pass', 'fail'], 2).outcome).toBe('fail');
+  expect(summarizeReplays(Array(30).fill('pass')).iidFailureUpper95).toBeCloseTo(0.09503, 5);
   const input = { action: 'reduce', file: 'watch', jar: 'server', eulaFile: 'eula', replace: 'mod' };
   for (const repeats of [0, 1.5, 31]) expect(reproSchema.safeParse({ ...input, repeats }).success).toBe(false);
   for (const repeats of [1, 30]) expect(reproSchema.safeParse({ ...input, repeats }).success).toBe(true);
+  for (const options of [{ minHits: 2 }, { tickGaps: [1, 1] }, { tickGaps: [-1] }, { tickGaps: [21] },
+    { tickGaps: [0, 1], repeats: 16 }, { delayMs: 501 }, { delayMs: -1 }]) {
+    expect(reproSchema.safeParse({ ...input, ...options }).success).toBe(false);
+  }
+  expect(reproSchema.safeParse({ ...input, repeats: 15, minHits: 15, tickGaps: [0, 20], delayMs: 500 }).success).toBe(true);
 });
 
 const stack = (count: number, index = 0) => ({ index, item: count ? 'minecraft:diamond' : 'minecraft:air', count, components: {} });
@@ -116,8 +124,26 @@ it('preserves the acting player, ordered menu actions, and private guard slots',
     expect(classifyReplay(p, chest(13), state)).toBe('pass');
     expect(classifyReplay(p, chest(13), { ...state, personal: { a: bag(), b: bag() } })).toBe('regressed');
     expect(classifyReplay(p, chest(12), state)).toBe('different-state');
-    await save([move, { ...move, id: randomUUID(), target: 'b' }]);
+    const other = { ...move, id: randomUUID(), target: 'b', startedAt: time(1.4), recordedAt: time(1.6) };
+    const next = { ...move, id: randomUUID(), startedAt: time(1.6), recordedAt: time(1.7) };
+    await save([move, other, next]);
+    const race = await read();
+    expect(race.evidence).toMatchObject({ parallel: [[move.id, other.id]] });
+    const timed = chestScenario(race, race.actions, 4).steps;
+    const first = timed.findIndex(s => 'parallel' in s && s.parallel[0]?.call === 'gui.slot');
+    expect(timed.slice(first, first + 3)).toMatchObject([
+      { parallel: [{ target: 'a', call: 'gui.slot' }, { target: 'b', call: 'gui.slot' }] },
+      { parallel: [{ target: 'a', with: { ticks: 4 } }, { target: 'b', with: { ticks: 4 } }] },
+      { target: 'a', call: 'gui.slot' }
+    ]);
+    expect(chestScenario(race, race.actions, 0).steps[first + 1]).toMatchObject({ call: 'gui.slot' });
+    expect(chestScenario(race, race.actions.slice(1), 1).steps[first]).toMatchObject({ target: 'b', call: 'gui.slot' });
+    await save([move, { ...other, target: 'a' }]);
     await expect(read()).rejects.toThrow('Overlapping');
+    await save([move, other, { ...next, startedAt: time(1.55) }]);
+    await expect(read()).rejects.toThrow('Overlapping');
+    await save([next, move]);
+    await expect(read()).rejects.toThrow('Unordered');
     await save([{ ...move, target: 'other' }]);
     await expect(read()).rejects.toThrow('Invalid player');
     await save([{ ...move, params: { operation: 'shift', slots: [63] } }]);
