@@ -53,6 +53,9 @@ while IFS= read -r command; do
       printf '[12:00:00] [Server thread/INFO]: Player %s has no scores\\n' "$marker"
       if [ "$exit_after_marker" = true ]; then exit 0; fi
       ;;
+    'data get block 0 65 0 Items')
+      printf '%s\\n' '[12:00:00] [Server thread/INFO]: System chat: 0, 65, 0 has the following block data: [{count: 26, Slot: 0b, id: "minecraft:diamond"}]'
+      ;;
     'time query gametime')
       printf '[12:00:00] [Server thread/INFO]: The game time is %s tick(s)\\n' "$tick"
       ;;
@@ -143,6 +146,8 @@ describe('runDedicated', () => {
       .resolves.toEqual({ tick: 122, ticksPaused: true });
     await expect(client.call('execution.resume', { scope: 'all' }))
       .resolves.toEqual({ tick: 122, ticksPaused: false });
+    await expect(client.call('server.command', { command: 'data get block 0 65 0 Items' }))
+      .resolves.toEqual(['0, 65, 0 has the following block data: [{count: 26, Slot: 0b, id: "minecraft:diamond"}]']);
     await expect(client.call('server.command', { command: 'list' }))
       .resolves.toEqual(['result:list']);
     await expect(running).resolves.toBe(0);

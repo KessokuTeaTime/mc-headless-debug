@@ -16,7 +16,7 @@ assert(config && session, 'Pass a bridge-only config and a disposable session');
 const mixinJar = process.env.MCHD_TEST_OBSERVED_MIXIN;
 assert(mixinJar, 'Set MCHD_TEST_OBSERVED_MIXIN to the observed CountMixin dependency');
 
-const cli = fileURLToPath(new URL('../../packages/cli/dist/cli.js', import.meta.url));
+const cli = process.env.MCHD_TEST_CLI ?? fileURLToPath(new URL('../../packages/cli/dist/cli.js', import.meta.url));
 const exec = promisify(execFile);
 async function execute(...args) {
   try {

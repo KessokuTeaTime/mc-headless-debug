@@ -6,9 +6,18 @@ import { it, expect } from 'vitest';
 import { classifyReplay, repro, reproSchema, summarizeReplays } from './repro.js';
 import { chestScenario, extractRepro, parseReplacement, replacement, restoreStack } from './repro-plan.js';
 import { componentData } from './component-data.js';
-import { parseItems } from './container-authority.js';
+import { parseItems, slotReplaced } from './container-authority.js';
 import { containerLayout } from './container-layout.js';
 import { gesture, gestureHistory } from './gestures.js';
+
+it('accepts only a single replacement at the requested block across both server formats', () => {
+  const block = [0, 65, 0];
+  expect(slotReplaced(['Replaced a slot at 0, 65, 0 with [Stone]'], block)).toBe(true);
+  expect(slotReplaced(['Replaced 1 slot(s) at 0, 65, 0 with [Diamond]'], block)).toBe(true);
+  expect(slotReplaced(['Replaced 2 slot(s) at 0, 65, 0 with [Diamond]'], block)).toBe(false);
+  expect(slotReplaced(['Replaced a slot at 1, 65, 0 with [Stone]'], block)).toBe(false);
+  expect(slotReplaced(['<alice> Replaced a slot at 0, 65, 0 with [Stone]'], block)).toBe(false);
+});
 
 it('counts complete signatures without treating intermittent or partial candidate faults as clean', () => {
   expect(summarizeReplays(['pass', 'fail', 'partial', 'pass'])).toMatchObject({

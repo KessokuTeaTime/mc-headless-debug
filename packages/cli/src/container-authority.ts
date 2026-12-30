@@ -6,6 +6,11 @@ import { readTargetConfig, type TargetOptions } from './target.js';
 import { componentData, fields, parts } from './component-data.js';
 import { containerLayout, readCommands, type Layout, type LayoutOptions } from './container-layout.js';
 
+export function slotReplaced(lines: string[], block: number[]) {
+  const location = ` at ${block.join(', ')} with `;
+  return lines.some(line => line.startsWith(`Replaced a slot${location}`) || line.startsWith(`Replaced 1 slot(s)${location}`));
+}
+
 export function parseItems(text: string, raw = false) {
   const slots = new Map<number, { item: string; count: number; damage?: number; componentData?: string }>();
   for (const row of parts(text, '[', ']')) {

@@ -78,6 +78,8 @@ For player-triggered shared-slot faults, add `--inventory` to the watch. Start w
 
 For intermittent failures, try `--repeats 5 --min-hits 2` with `repro reduce` or `verify`. Gesture captures also accept `--tick-gaps 0,2,5`. Use `--delay-ms 80` for subject egress delay with Docker netem. Compare `batches` separately by gap; `examples` indexes into report `trials`. Clean attempts in the same JVM are not proof of independent sampling or absence of defects.
 
+Stop unused capture sessions before replay. `reduce` and `verify` share one replay slot per game cache. Inspect `environment` for shared IDs and dependency warnings, and `capacity` for the Docker estimate. Candidates must preserve the suspect mod IDs; do not substitute an unrelated JAR to simulate a fix.
+
 ## Execution
 
 Use `pause --session demo`, `step --ticks 1 --session demo`, then `step --frames 1 --session demo` before observing new pixels. `clocks` reports independent counters. Use `--scope server` or `--scope client` to isolate one simulation and `--target` to narrow the selection. `break when 'health < 10'` and `break wait` require a client; a hit freezes that client only. `timeline --session demo` reads recorded actions and changes. Always resume or stop the session before handing it back unless the user wants it paused.

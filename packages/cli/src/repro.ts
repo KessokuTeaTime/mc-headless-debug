@@ -7,15 +7,17 @@ import type { Command } from 'commander';
 import type { ProjectConfig } from '@mc-headless-debug/protocol';
 import { stringify } from 'yaml';
 import { z } from 'zod';
+import { loadConfiguredAdapter } from './adapters.js';
 import { variants } from './cause.js';
 import { installedMods, sha256 } from './comparison.js';
 import { readProjectConfig } from './config.js';
 import { minimizeConflict } from './conflict.js';
-import { readServerSlots } from './container-authority.js';
+import { readServerSlots, slotReplaced } from './container-authority.js';
 import { replayLayout } from './container-layout.js';
 import { observe, waitForGame } from './interaction.js';
 import { chestScenario, extractRepro, gestureSteps, replacement, restoreStack, type Actions, type Plan } from './repro-plan.js';
 import { network } from './network.js';
+import { replayMods, withReplayCapacity, type replayCapacity } from './repro-preflight.js';
 import { componentData } from './component-data.js';
 import { RpcClient } from './rpc-client.js';
 import { runScenario } from './scenario-runner.js';
@@ -114,7 +116,9 @@ async function replay(config: string, session: string, plan: Plan, directory: st
   };
   const set = async (stack: Plan['expected']) => {
     const lines = z.array(z.string()).parse(await server.call('server.command', { command: replacement(stack) }));
-    if (!lines.some(line => line.includes('Replaced a slot'))) throw new Error(`Server rejected slot ${stack.index}: ${lines.join('; ')}`);
+    if (!slotReplaced(lines, layout.blocks[Math.floor(stack.index / 27)]!)) {
+      throw new Error(`Server rejected slot ${stack.index}: ${lines.join('; ')}`);
+    }
   };
   const touched = new Set(plan.actions.flatMap(a => 'index' in a ? [a.index] : []));
   async function settle(expected: Slots, initial = false): Promise<Pick<Trial, 'outcome' | 'state'>> {
@@ -175,8 +179,13 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
   const project = await readProjectConfig(config);
   if (!['docker', 'macos'].includes(project.runtime.backend)) throw new Error('Chest replay requires Docker');
   const { before, after } = await variants(project, request.action === 'verify' ? request : undefined);
-  if (!Object.hasOwn(before.hashes, request.replace)) throw new Error('Select an installed subject mod by filename');
-  const reference = before.mods.filter(file => basename(file) !== request.replace);
+  const original = before.mods.find(file => basename(file) === request.replace);
+  if (!original) throw new Error('Select an installed subject mod by filename');
+  const reference = before.mods.filter(file => file !== original);
+  const { manifest: { target } } = await loadConfiguredAdapter(project);
+  const environment = await replayMods({ loader: target.loader, minecraftVersion: target.gameVersion,
+    loaderVersion: target.loaderVersion }, reference, original, request.action === 'verify' ? resolve(request.candidate) : undefined);
+  let capacity: ReturnType<typeof replayCapacity> | undefined;
   const referenceHashes = { ...before.hashes };
   delete referenceHashes[request.replace];
   const { eulaFile } = request;
@@ -199,7 +208,7 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
     const result = { schemaVersion: 1, report, outcome, passed: outcome === 'verified' || outcome === 'reduced',
       evidence: plan.evidence, subject: plan.subject, control: plan.control, slot: plan.slot, layout: plan.layout,
       componentData: plan.componentData, changedComponents: plan.changedComponents, mismatches: plan.mismatches, flow: plan.flow,
-      error, sessions, scenario, original: before.hashes, candidate: after?.hashes, bridge, serverHash,
+      error, sessions, scenario, environment, capacity, original: before.hashes, candidate: after?.hashes, bridge, serverHash,
       repeats, minHits, delayMs, tickGaps, reproducingGaps, scenarios, batches,
       operations: plan.actions.length, retained: reduced?.length, trials: trials.map(({ state, ...trial }) => trial) };
     await writeJson(report, { ...result, trials });
@@ -295,8 +304,12 @@ export async function repro(config: string, input: z.input<typeof reproSchema>) 
     }
   }
   try {
-    const result = await branch(before, false);
-    return await finish(result === 'reduced' && after ? await branch(after, true) : result);
+    const outcome = await withReplayCapacity(async resources => {
+      capacity = resources;
+      const result = await branch(before, false);
+      return result === 'reduced' && after ? branch(after, true) : result;
+    });
+    return await finish(outcome);
   } catch (error) {
     return finish('inconclusive', error instanceof Error ? error.message : String(error));
   }

@@ -9,10 +9,12 @@ const source = fileURLToPath(new URL('../fixtures/slot-writer/', import.meta.url
 
 // Only Bob gets the diagnostic Mixin. Keep the same project/session paths as Alice.
 export async function writerConfig(config, mixinJar, debug, intermittent = false) {
-  const mixin = intermittent ? 'IntermittentCountMixin' : 'CountMixin';
   const project = await readTargetConfig({ config });
-  assert.equal(project.runtime.adapter, 'minecraft-java/1.21.1/fabric');
-  assert.equal(project.runtime.options.bridgeOnly, true);
+  const modern = project.runtime.adapter === 'minecraft-java/26.3/fabric';
+  if (!modern || intermittent) assert.equal(project.runtime.adapter, 'minecraft-java/1.21.1/fabric');
+  const mixin = modern ? 'ModernCountMixin' : intermittent ? 'IntermittentCountMixin' : 'CountMixin';
+  const shared = project.runtime.options.mods ?? [];
+  assert(project.runtime.options.bridgeOnly || (Array.isArray(shared) && shared.length));
   const out = await mkdtemp(join(dirname(resolve(config)), 'slot-writer-'));
   const classes = join(out, 'classes');
   await mkdir(classes);
@@ -25,7 +27,7 @@ export async function writerConfig(config, mixinJar, debug, intermittent = false
   const jar = join(out, 'writer.jar');
   execFileSync('jar', ['cf', jar, '-C', classes, '.']);
   const path = join(out, 'config.json');
-  Object.assign(project.runtime.options, { debug, bridgeOnly: false, mods: [jar] });
+  Object.assign(project.runtime.options, { debug, bridgeOnly: false, mods: [...shared, jar] });
   await writeFile(path, JSON.stringify(project));
   return path;
 }

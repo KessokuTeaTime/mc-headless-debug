@@ -181,7 +181,7 @@ export async function exclusive<T>(lock: string, action: () => Promise<T>, wait 
         if (entry === 'owner' && Date.now() - (await stat(lock)).mtimeMs > LOCK_STALE_MS &&
             !processAlive(Number(await readFile(join(lock,entry),'utf8')))) await release(entry);
         if (!entry) await rmdir(lock);
-        else if (!wait) throw new Error(`Lab is busy: ${lock}`);
+        else if (!wait) throw new Error(`Resource is busy: ${lock}. Retry after the current operation finishes.`);
       } catch (error) {
         if (!['ENOENT','ENOTEMPTY','EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
       }

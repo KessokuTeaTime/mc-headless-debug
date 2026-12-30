@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { slotReplaced } from './container-authority.js';
 import { observe, waitForGame } from './interaction.js';
 import { RpcClient } from './rpc-client.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -143,7 +144,7 @@ export async function experiment(options: TargetOptions, input: unknown) {
     const guard = count ? `if items ${slot} minecraft:stone` : `unless items ${slot} *`;
     const item = next ? `minecraft:stone ${next}` : 'air';
     const lines = await server.call('server.command', { command: `execute ${guard} run item replace ${slot} with ${item}` });
-    if (!z.array(z.string()).parse(lines).some(line => line.includes('Replaced a slot'))) throw new Error('Probe slot changed or server command failed');
+    if (!slotReplaced(z.array(z.string()).parse(lines), spec.serverBlock)) throw new Error('Probe slot changed or server command failed');
     count = next;
   };
   try {

@@ -139,7 +139,7 @@ async function diskCheck(directory: string, name: string): Promise<AdapterCheck>
   }
 }
 
-function issueCheck(issue: ModRequirementIssue): AdapterCheck {
+export function issueCheck(issue: ModRequirementIssue): AdapterCheck {
   if (issue.kind === 'wrong-loader') {
     return {
       name: 'Mod compatibility',

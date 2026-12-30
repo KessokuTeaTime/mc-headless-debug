@@ -196,7 +196,8 @@ function constantTimeEqual(actual: string, expected: string): boolean {
 
 function cleanConsoleLine(line: string): string {
   const plain = line.replace(/\x1b\[[0-9;]*m/g, '').trim();
-  return plain.replace(/^\[[^\]]+\]\s*(?:\[[^\]]+\]\s*)?(?::\s*)?/, '').trim();
+  // Modern dedicated servers wrap command feedback in a system chat log entry.
+  return plain.replace(/^\[[^\]]+\]\s*(?:\[[^\]]+\]\s*)?(?::\s*)?/, '').replace(/^System chat: /, '').trim();
 }
 
 class ConsoleCommands {
